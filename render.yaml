@@ -1,0 +1,25 @@
+services:
+  - type: worker
+    name: potrahyskibot
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: ADMIN_IDS
+        value: "5258510791"
+      - key: GROUP_USERNAME
+        value: "@RollVSchat"
+      - key: WIN_CHANCE
+        value: "0.01"
+      - key: USER_COOLDOWN_SECONDS
+        value: "30"
+      - key: GLOBAL_COOLDOWN_SECONDS
+        value: "600"
+      - key: DB_PATH
+        value: "/var/data/data.sqlite3"
+    disk:
+      name: potrahyskibot-data
+      mountPath: /var/data
+      sizeGB: 1
