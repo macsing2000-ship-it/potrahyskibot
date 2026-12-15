@@ -644,7 +644,31 @@ async def startup():
         "allowed_updates": ["message", "channel_post", "callback_query"],
         "drop_pending_updates": False
     })
-    log.info("Webhook registered")
+
+    # Show the admin command menu in each configured administrator's private chat.
+    admin_commands = [
+        {"command": "start", "description": "Показать меню администратора"},
+        {"command": "stats", "description": "Статистика розыгрыша"},
+        {"command": "chance", "description": "Текущий шанс выпадения Мишки"},
+        {"command": "setchance", "description": "Изменить шанс выпадения"},
+        {"command": "limit", "description": "Дневной лимит побед"},
+        {"command": "setlimit", "description": "Изменить дневной лимит"},
+        {"command": "settext", "description": "Изменить текст победы"},
+        {"command": "preview", "description": "Предпросмотр сообщения победы"},
+        {"command": "resettext", "description": "Сбросить текст победы"},
+        {"command": "setad", "description": "Изменить рекламный текст"},
+        {"command": "previewad", "description": "Предпросмотр рекламы"},
+        {"command": "resetad", "description": "Сбросить рекламный текст"},
+        {"command": "issued", "description": "Отметить подарок выданным"},
+        {"command": "cancel", "description": "Отменить ввод текста"}
+    ]
+    for admin_id in ADMIN_IDS:
+        await safe_tg("setMyCommands", {
+            "commands": admin_commands,
+            "scope": {"type": "chat", "chat_id": admin_id}
+        })
+
+    log.info("Webhook registered; admin commands configured for %s chats", len(ADMIN_IDS))
 
 @app.get("/")
 async def root():
