@@ -29,11 +29,11 @@ ADMIN_IDS = {
     int(x.strip()) for x in os.getenv("ADMIN_IDS", "5258510791").split(",")
     if x.strip()
 }
-WIN_CHANCE = float(os.getenv("WIN_CHANCE", "0.01"))
+DEFAULT_WIN_CHANCE = float(os.getenv("WIN_CHANCE", "0.01"))
 TEST_USERNAME = os.getenv("TEST_USERNAME", "rydolf111").strip().lstrip("@").lower()
 DEFAULT_DAILY_WIN_LIMIT = 5
 BEAR_IMAGE = Path(__file__).with_name("bear.png")
-if not 0 <= WIN_CHANCE <= 1:
+if not 0 <= DEFAULT_WIN_CHANCE <= 1:
     raise RuntimeError("WIN_CHANCE must be between 0 and 1")
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
@@ -185,6 +185,15 @@ def save_setting(key: str, value: dict):
         """, (key, Jsonb(value)))
 
 
+def get_win_chance() -> float:
+    setting = get_setting("win_chance")
+    try:
+        value = float(setting.get("percent")) / 100 if setting else DEFAULT_WIN_CHANCE
+    except (TypeError, ValueError, AttributeError):
+        value = DEFAULT_WIN_CHANCE
+    return min(1.0, max(0.0, value))
+
+
 def get_daily_win_limit() -> int:
     setting = get_setting("daily_win_limit")
     try:
@@ -285,7 +294,7 @@ async def process_message(message: dict):
     # @rydolf111 is a dedicated test account: every eligible message wins in test mode.
     # Test claims are marked separately and never count against the daily real-win limit.
     is_test = (user.get("username") or "").strip().lstrip("@").lower() == TEST_USERNAME
-    if not is_test and random.random() >= WIN_CHANCE:
+    if not is_test and random.random() >= get_win_chance():
         return
 
     with db_connect() as conn:
@@ -390,9 +399,37 @@ async def process_callback(callback: dict):
         return
 
     parts = data.split(":")
-    if len(parts) != 3 or parts[0] != "win" or parts[1] not in ("approve", "reject"):
+    if len(parts) != 3 or parts[0] != "win" or parts[1] not in ("approve", "reject", "issued"):
         return
     action, win_id = parts[1], int(parts[2])
+
+    if action == "issued":
+        with db_connect() as conn:
+            row = conn.execute(
+                "UPDATE wins SET status='issued', updated_at=NOW() "
+                "WHERE id=%s AND status='approved' AND is_test=FALSE "
+                "RETURNING telegram_user_id", (win_id,)
+            ).fetchone()
+        if row:
+            await safe_tg("sendMessage", {
+                "chat_id": row["telegram_user_id"],
+                "text": "🎁 Твой подарок отмечен администратором как выданный. Поздравляем!"
+            })
+            answer = f"✅ Выдача по заявке №{win_id} подтверждена."
+        else:
+            answer = f"Заявка №{win_id} не найдена, уже выдана или является тестовой."
+        callback_message = callback.get("message") or {}
+        if callback_message.get("chat") and callback_message.get("message_id"):
+            await safe_tg("editMessageReplyMarkup", {
+                "chat_id": callback_message["chat"]["id"],
+                "message_id": callback_message["message_id"],
+                "reply_markup": {"inline_keyboard": []}
+            })
+        await safe_tg("answerCallbackQuery", {
+            "callback_query_id": callback["id"], "text": answer, "show_alert": True
+        })
+        return
+
     status = "approved" if action == "approve" else "rejected"
 
     with db_connect() as conn:
@@ -412,16 +449,30 @@ async def process_callback(callback: dict):
     if changed and status == "approved":
         if row["is_test"]:
             answer = f"ТЕСТ: заявка №{win_id} одобрена. Реальный подарок не выдаётся."
+            next_keyboard = {"inline_keyboard": []}
         else:
-            answer = f"Заявка №{win_id} одобрена. Выдай Мишку вручную, затем отправь /issued {win_id}."
+            answer = f"Заявка №{win_id} одобрена. После фактической выдачи нажми кнопку подтверждения."
+            next_keyboard = {"inline_keyboard": [[
+                {"text": "🎁 Подтвердить выдачу", "callback_data": f"win:issued:{win_id}"}
+            ]]}
             await safe_tg("sendMessage", {
                 "chat_id": row["telegram_user_id"],
                 "text": "🎁 Твоя заявка на Мишку одобрена! Администратор скоро выдаст подарок."
             })
     elif changed:
         answer = f"{'Тестовая заявка' if row and row['is_test'] else 'Заявка'} №{win_id} отклонена."
+        next_keyboard = {"inline_keyboard": []}
     else:
         answer = f"Заявка №{win_id} уже обработана или не найдена."
+        next_keyboard = None
+
+    callback_message = callback.get("message") or {}
+    if next_keyboard is not None and callback_message.get("chat") and callback_message.get("message_id"):
+        await safe_tg("editMessageReplyMarkup", {
+            "chat_id": callback_message["chat"]["id"],
+            "message_id": callback_message["message_id"],
+            "reply_markup": next_keyboard
+        })
 
     await safe_tg("answerCallbackQuery", {
         "callback_query_id": callback["id"],
@@ -468,7 +519,8 @@ async def process_private_command(message: dict):
             "/preview — посмотреть сообщение\n/resettext — вернуть стандартный текст\n"
             "/limit — текущий дневной лимит и сколько побед сегодня\n/setlimit ЧИСЛО — изменить лимит побед в день\n"
             "/setad — задать рекламный текст\n/previewad — предпросмотр рекламы\n/resetad — удалить рекламный текст\n"
-            "/issued НОМЕР — отметить подарок выданным"})
+            "/issued НОМЕР — отметить подарок выданным\n"
+            "/chance — текущий шанс выпадения\n/setchance ПРОЦЕНТ — изменить шанс (например, /setchance 5)"})
     elif command == "/stats":
         await show_stats(chat_id)
     elif command == "/settext":
@@ -485,6 +537,20 @@ async def process_private_command(message: dict):
                     "Чтобы автоматически вставить ник победителя, добавь в текст @username.\n"
                     "Для отмены отправь /cancel."
         })
+    elif command == "/chance":
+        chance = get_win_chance() * 100
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": f"🎲 Текущий шанс выпадения Мишки: {chance:g}%."})
+    elif command == "/setchance":
+        parts = text_value.split()
+        try:
+            percent = float(parts[1].replace(",", ".")) if len(parts) == 2 else -1
+        except ValueError:
+            percent = -1
+        if not 0 < percent <= 100:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Формат: /setchance ПРОЦЕНТ (от 0.01 до 100). Например: /setchance 5"})
+            return
+        save_setting("win_chance", {"percent": percent})
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": f"✅ Шанс выпадения Мишки установлен: {percent:g}%. Проверить: /chance"})
     elif command == "/limit":
         with db_connect() as conn:
             used_today = daily_real_wins_count(conn)
