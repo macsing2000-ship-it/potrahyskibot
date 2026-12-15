@@ -31,6 +31,7 @@ ADMIN_IDS = {
 }
 WIN_CHANCE = float(os.getenv("WIN_CHANCE", "0.01"))
 TEST_USERNAME = os.getenv("TEST_USERNAME", "rydolf111").strip().lstrip("@").lower()
+DEFAULT_DAILY_WIN_LIMIT = 5
 BEAR_IMAGE = Path(__file__).with_name("bear.png")
 if not 0 <= WIN_CHANCE <= 1:
     raise RuntimeError("WIN_CHANCE must be between 0 and 1")
@@ -184,6 +185,52 @@ def save_setting(key: str, value: dict):
         """, (key, Jsonb(value)))
 
 
+def get_daily_win_limit() -> int:
+    setting = get_setting("daily_win_limit")
+    try:
+        value = int(setting.get("limit", DEFAULT_DAILY_WIN_LIMIT)) if setting else DEFAULT_DAILY_WIN_LIMIT
+    except (TypeError, ValueError, AttributeError):
+        value = DEFAULT_DAILY_WIN_LIMIT
+    return max(1, value)
+
+
+def daily_real_wins_count(conn) -> int:
+    # The daily counter resets at 00:00 UTC, independent of the database server timezone.
+    row = conn.execute("""
+        SELECT COUNT(*) AS n FROM wins
+        WHERE is_test=FALSE
+          AND created_at >= ((NOW() AT TIME ZONE 'UTC')::date::timestamp AT TIME ZONE 'UTC')
+          AND created_at < (((NOW() AT TIME ZONE 'UTC')::date + 1)::timestamp AT TIME ZONE 'UTC')
+    """).fetchone()
+    return int(row["n"])
+
+
+def personalize_win_message(custom: dict, user: dict):
+    """Replace @username in the saved text while keeping Telegram entity offsets aligned."""
+    text_value = custom.get("text", "")
+    username = user.get("username")
+    replacement = f"@{username}" if username else (user.get("first_name") or "Победитель")
+    token = "@username"
+    entities = [dict(item) for item in (custom.get("entities") or [])]
+    search_from = 0
+    while token in text_value:
+        position = text_value.find(token, search_from)
+        # Telegram entity offsets are measured in UTF-16 code units, not Python characters.
+        position_units = len(text_value[:position].encode("utf-16-le")) // 2
+        token_units = len(token)
+        delta = len(replacement.encode("utf-16-le")) // 2 - token_units
+        text_value = text_value[:position] + replacement + text_value[position + len(token):]
+        for entity in entities:
+            start = int(entity.get("offset", 0))
+            end = start + int(entity.get("length", 0))
+            if start >= position_units + token_units:
+                entity["offset"] = start + delta
+            elif start < position_units + token_units and end >= position_units + token_units:
+                entity["length"] = int(entity.get("length", 0)) + delta
+        search_from = position + len(replacement)
+    return text_value, entities
+
+
 async def send_ad_comment(message: dict):
     """Reply to Telegram's automatic channel-post forward in its linked discussion group."""
     sender_chat = message.get("sender_chat") or {}
@@ -236,12 +283,18 @@ async def process_message(message: dict):
         return
 
     # @rydolf111 is a dedicated test account: every eligible message wins in test mode.
-    # Test claims are marked separately and never count as real gifts/statistics.
+    # Test claims are marked separately and never count against the daily real-win limit.
     is_test = (user.get("username") or "").strip().lstrip("@").lower() == TEST_USERNAME
     if not is_test and random.random() >= WIN_CHANCE:
         return
 
     with db_connect() as conn:
+        # Serialize real-win inserts so simultaneous messages cannot exceed the daily cap.
+        if not is_test:
+            conn.execute("SELECT pg_advisory_xact_lock(735192846)")
+            daily_limit = get_daily_win_limit()
+            if daily_real_wins_count(conn) >= daily_limit:
+                return
         row = conn.execute("""
             INSERT INTO wins
                 (telegram_user_id, username, first_name, chat_id, chat_title, message_id, is_test)
@@ -266,8 +319,9 @@ async def process_message(message: dict):
     else:
         custom = get_custom_win_message()
         if custom:
+            personalized_text, personalized_entities = personalize_win_message(custom, user)
             await send_bear_photo(
-                chat["id"], custom.get("text", ""), custom.get("entities"),
+                chat["id"], personalized_text, personalized_entities,
                 reply_to_message_id=message["message_id"]
             )
         else:
@@ -412,6 +466,7 @@ async def process_private_command(message: dict):
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Привет! Я бот розыгрыша Мишки в чате @RollVSchat.\n\n"
             "Команды администратора:\n/stats — статистика\n/settext — задать текст победы\n"
             "/preview — посмотреть сообщение\n/resettext — вернуть стандартный текст\n"
+            "/limit — текущий дневной лимит и сколько побед сегодня\n/setlimit ЧИСЛО — изменить лимит побед в день\n"
             "/setad — задать рекламный текст\n/previewad — предпросмотр рекламы\n/resetad — удалить рекламный текст\n"
             "/issued НОМЕР — отметить подарок выданным"})
     elif command == "/stats":
@@ -427,8 +482,22 @@ async def process_private_command(message: dict):
             "chat_id": chat_id,
             "text": "✍️ Отправь следующим сообщением текст, который бот будет публиковать при реальной победе.\n\n"
                     "Можно использовать форматирование и Premium Emoji. Они сохранятся.\n"
+                    "Чтобы автоматически вставить ник победителя, добавь в текст @username.\n"
                     "Для отмены отправь /cancel."
         })
+    elif command == "/limit":
+        with db_connect() as conn:
+            used_today = daily_real_wins_count(conn)
+        daily_limit = get_daily_win_limit()
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": f"📊 Дневной лимит: {daily_limit} реальных побед.\nСегодня использовано: {used_today}/{daily_limit}.\nТестовые победы не учитываются."})
+    elif command == "/setlimit":
+        parts = text_value.split()
+        if len(parts) != 2 or not parts[1].isdigit() or not 1 <= int(parts[1]) <= 1000:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Формат: /setlimit ЧИСЛО (от 1 до 1000). Например: /setlimit 5"})
+            return
+        new_limit = int(parts[1])
+        save_setting("daily_win_limit", {"limit": new_limit})
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": f"✅ Дневной лимит установлен: {new_limit} реальных побед в сутки.\nПроверить: /limit"})
     elif command == "/setad":
         with db_connect() as conn:
             conn.execute("""
