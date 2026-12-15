@@ -22,6 +22,9 @@ DATABASE_URL = os.environ["DATABASE_URL"].strip()
 WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"].strip()
 WEBHOOK_URL = (os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
 GROUP_CHAT_USERNAME = os.getenv("GROUP_CHAT_USERNAME", "RollVSchat").strip().lstrip("@").lower()
+CHANNEL_USERNAME = os.getenv("CHANNEL_USERNAME", "RollVS").strip().lstrip("@").lower()
+AD_BUTTON_URL = "https://t.me/StFlow_bot?start=_tgr_4CwjyisxNDky"
+AD_BUTTON_TEXT = os.getenv("AD_BUTTON_TEXT", "⭐ Купить звёзды")
 ADMIN_IDS = {
     int(x.strip()) for x in os.getenv("ADMIN_IDS", "5258510791").split(",")
     if x.strip()
@@ -167,12 +170,53 @@ def save_custom_win_message(message: dict):
         """, (Jsonb(value),))
     return True
 
+def get_setting(key: str):
+    with db_connect() as conn:
+        row = conn.execute("SELECT value FROM bot_settings WHERE key=%s", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def save_setting(key: str, value: dict):
+    with db_connect() as conn:
+        conn.execute("""
+            INSERT INTO bot_settings(key, value, updated_at) VALUES (%s, %s, NOW())
+            ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=NOW()
+        """, (key, Jsonb(value)))
+
+
+async def send_ad_comment(message: dict):
+    """Reply to Telegram's automatic channel-post forward in its linked discussion group."""
+    sender_chat = message.get("sender_chat") or {}
+    if not message.get("is_automatic_forward"):
+        return False
+    if (sender_chat.get("username") or "").lower() != CHANNEL_USERNAME:
+        return False
+    ad = get_setting("ad_message")
+    if not ad or not ad.get("text", "").strip():
+        log.info("Channel post detected, but ad text is not configured")
+        return True
+    keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL}]]}
+    payload = {
+        "chat_id": message["chat"]["id"],
+        "text": ad.get("text", ""),
+        "reply_markup": keyboard,
+        "reply_parameters": {"message_id": message["message_id"]}
+    }
+    if ad.get("entities"):
+        payload["entities"] = ad["entities"]
+    await safe_tg("sendMessage", payload)
+    return True
+
+
 def user_label(user: dict) -> str:
     name = " ".join(x for x in [user.get("first_name"), user.get("last_name")] if x)
     username = f"@{user['username']}" if user.get("username") else "без username"
     return f"{name or 'Пользователь'} ({username}), ID: {user.get('id')}"
 
 async def process_message(message: dict):
+    # Telegram forwards each channel post into its linked discussion group automatically.
+    if await send_ad_comment(message):
+        return
     chat = message.get("chat") or {}
     if chat.get("type") not in ("group", "supergroup"):
         return
@@ -345,20 +389,22 @@ async def process_private_command(message: dict):
         session = conn.execute(
             "SELECT action FROM admin_sessions WHERE admin_id=%s", (admin_id,)
         ).fetchone()
-    if session and session["action"] == "set_win_message" and not text_value.startswith("/"):
-        if save_custom_win_message(message):
+    if session and session["action"] in ("set_win_message", "set_ad_message") and not text_value.startswith("/"):
+        action = session["action"]
+        content = message.get("text") or message.get("caption") or ""
+        entities = message.get("entities") or message.get("caption_entities") or []
+        if content.strip():
+            if action == "set_win_message":
+                save_custom_win_message(message)
+                confirmation = "✅ Текст победы сохранён! Проверить: /preview"
+            else:
+                save_setting("ad_message", {"text": content, "entities": entities})
+                confirmation = "✅ Рекламный текст сохранён! Он будет публиковаться под каждым новым постом канала. Проверить: /previewad"
             with db_connect() as conn:
                 conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
-            await safe_tg("sendMessage", {
-                "chat_id": chat_id,
-                "text": "✅ Текст победы сохранён! Он будет отправляться вместе с картинкой Мишки.\n\n"
-                        "Проверить: /preview\nИзменить: /settext"
-            })
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": confirmation})
         else:
-            await safe_tg("sendMessage", {
-                "chat_id": chat_id,
-                "text": "Пришли обычное текстовое сообщение или подпись к фото. Пустое сообщение сохранить нельзя."
-            })
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Пришли непустое текстовое сообщение или подпись к фото."})
         return
 
     command = text_value.split()[0].split("@")[0] if text_value else ""
@@ -366,6 +412,7 @@ async def process_private_command(message: dict):
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Привет! Я бот розыгрыша Мишки в чате @RollVSchat.\n\n"
             "Команды администратора:\n/stats — статистика\n/settext — задать текст победы\n"
             "/preview — посмотреть сообщение\n/resettext — вернуть стандартный текст\n"
+            "/setad — задать рекламный текст\n/previewad — предпросмотр рекламы\n/resetad — удалить рекламный текст\n"
             "/issued НОМЕР — отметить подарок выданным"})
     elif command == "/stats":
         await show_stats(chat_id)
@@ -382,6 +429,28 @@ async def process_private_command(message: dict):
                     "Можно использовать форматирование и Premium Emoji. Они сохранятся.\n"
                     "Для отмены отправь /cancel."
         })
+    elif command == "/setad":
+        with db_connect() as conn:
+            conn.execute("""
+                INSERT INTO admin_sessions(admin_id, action, created_at)
+                VALUES (%s, 'set_ad_message', NOW())
+                ON CONFLICT (admin_id) DO UPDATE SET action='set_ad_message', created_at=NOW()
+            """, (admin_id,))
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✍️ Отправь следующим сообщением рекламный текст. Можно с форматированием и Premium Emoji. Он будет публиковаться в комментариях под каждым новым постом @RollVS.\n\nКнопка со ссылкой на StFlow добавится автоматически. Для отмены: /cancel"})
+    elif command == "/previewad":
+        ad = get_setting("ad_message")
+        if not ad:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Рекламный текст ещё не задан. Используй /setad."})
+        else:
+            keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL}]]}
+            payload = {"chat_id": chat_id, "text": ad.get("text", ""), "reply_markup": keyboard}
+            if ad.get("entities"):
+                payload["entities"] = ad["entities"]
+            await safe_tg("sendMessage", payload)
+    elif command == "/resetad":
+        with db_connect() as conn:
+            conn.execute("DELETE FROM bot_settings WHERE key='ad_message'")
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Рекламный текст удалён. Автопубликация приостановлена до следующей настройки через /setad."})
     elif command == "/cancel":
         with db_connect() as conn:
             conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
@@ -437,7 +506,7 @@ async def startup():
     await tg("setWebhook", {
         "url": f"{WEBHOOK_URL}/telegram/webhook",
         "secret_token": WEBHOOK_SECRET,
-        "allowed_updates": ["message", "callback_query"],
+        "allowed_updates": ["message", "channel_post", "callback_query"],
         "drop_pending_updates": False
     })
     log.info("Webhook registered")
