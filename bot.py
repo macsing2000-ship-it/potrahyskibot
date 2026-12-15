@@ -3,12 +3,14 @@ import json
 import hmac
 import random
 import logging
+from pathlib import Path
 from contextlib import contextmanager
 from typing import Any
 
 import httpx
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 
@@ -26,6 +28,7 @@ ADMIN_IDS = {
 }
 WIN_CHANCE = float(os.getenv("WIN_CHANCE", "0.01"))
 TEST_USERNAME = os.getenv("TEST_USERNAME", "rydolf111").strip().lstrip("@").lower()
+BEAR_IMAGE = Path(__file__).with_name("bear.png")
 if not 0 <= WIN_CHANCE <= 1:
     raise RuntimeError("WIN_CHANCE must be between 0 and 1")
 
@@ -62,6 +65,20 @@ def init_db():
             ALTER TABLE wins
             ADD COLUMN IF NOT EXISTS is_test BOOLEAN NOT NULL DEFAULT FALSE
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS bot_settings (
+                key TEXT PRIMARY KEY,
+                value JSONB NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS admin_sessions (
+                admin_id BIGINT PRIMARY KEY,
+                action TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
 
 async def tg(method: str, payload: dict[str, Any]):
     async with httpx.AsyncClient(timeout=20) as client:
@@ -88,6 +105,67 @@ async def send_admins(text: str, keyboard=None):
         if keyboard:
             payload["reply_markup"] = keyboard
         await safe_tg("sendMessage", payload)
+
+
+async def send_bear_photo(chat_id: int, caption: str = "", caption_entities=None, keyboard=None, reply_to_message_id=None):
+    """Send the bundled mascot image, preserving Telegram formatting/custom emoji entities."""
+    if not BEAR_IMAGE.exists():
+        log.error("Bear image is missing: %s", BEAR_IMAGE)
+        return await safe_tg("sendMessage", {"chat_id": chat_id, "text": caption or "🧸"})
+
+    data = {"chat_id": str(chat_id)}
+    if caption and len(caption) <= 1024:
+        data["caption"] = caption
+        if caption_entities:
+            data["caption_entities"] = json.dumps(caption_entities, ensure_ascii=False)
+    if keyboard:
+        data["reply_markup"] = json.dumps(keyboard, ensure_ascii=False)
+    if reply_to_message_id:
+        data["reply_parameters"] = json.dumps({"message_id": reply_to_message_id})
+
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            with BEAR_IMAGE.open("rb") as image_file:
+                response = await client.post(
+                    f"{API}/sendPhoto",
+                    data=data,
+                    files={"photo": ("bear.png", image_file, "image/png")},
+                )
+            response.raise_for_status()
+            result = response.json()
+            if not result.get("ok"):
+                raise RuntimeError(f"Telegram sendPhoto failed: {result}")
+        # Telegram captions are limited to 1024 characters. Send longer text separately.
+        if caption and len(caption) > 1024:
+            payload = {"chat_id": chat_id, "text": caption}
+            if caption_entities:
+                payload["entities"] = caption_entities
+            await safe_tg("sendMessage", payload)
+        return result.get("result")
+    except Exception:
+        log.exception("Could not send bear image to chat %s", chat_id)
+        return await safe_tg("sendMessage", {"chat_id": chat_id, "text": caption or "🧸"})
+
+
+def get_custom_win_message():
+    with db_connect() as conn:
+        row = conn.execute("SELECT value FROM bot_settings WHERE key='win_message'").fetchone()
+    return row["value"] if row else None
+
+
+def save_custom_win_message(message: dict):
+    text_value = message.get("text") or message.get("caption") or ""
+    entities = message.get("entities") or message.get("caption_entities") or []
+    if not text_value.strip():
+        return False
+    value = {"text": text_value, "entities": entities}
+    with db_connect() as conn:
+        conn.execute("""
+            INSERT INTO bot_settings(key, value, updated_at)
+            VALUES ('win_message', %s, NOW())
+            ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=NOW()
+        """, (Jsonb(value),))
+    return True
 
 def user_label(user: dict) -> str:
     name = " ".join(x for x in [user.get("first_name"), user.get("last_name")] if x)
@@ -137,19 +215,28 @@ async def process_message(message: dict):
             f"🧪 ТЕСТОВАЯ ПОБЕДА, {display}!\n"
             "Проверка работы розыгрыша. Реальный подарок не начисляется."
         )
-    else:
-        announcement = (
-            f"🎉 Поздравляем, {display}!\n"
-            "Тебе выпал Мишка! Администратор свяжется с тобой для выдачи подарка."
+        await send_bear_photo(
+            chat["id"], announcement,
+            reply_to_message_id=message["message_id"]
         )
-    await safe_tg("sendMessage", {
-        "chat_id": chat["id"],
-        "text": announcement,
-        "reply_parameters": {"message_id": message["message_id"]}
-    })
+    else:
+        custom = get_custom_win_message()
+        if custom:
+            await send_bear_photo(
+                chat["id"], custom.get("text", ""), custom.get("entities"),
+                reply_to_message_id=message["message_id"]
+            )
+        else:
+            announcement = (
+                f"🎉 Поздравляем, {display}!\n"
+                "Тебе выпал Мишка! Администратор свяжется с тобой для выдачи подарка."
+            )
+            await send_bear_photo(
+                chat["id"], announcement,
+                reply_to_message_id=message["message_id"]
+            )
 
     # Личное уведомление обычному победителю возможно только если он ранее запускал бота.
-    # Тестовому аккаунту личное сообщение не отправляем: проверяем объявление и админ-заявку.
     if not is_test:
         await safe_tg("sendMessage", {
             "chat_id": user["id"],
@@ -163,15 +250,16 @@ async def process_message(message: dict):
             {"text": "❌ Отклонить", "callback_data": f"win:reject:{win_id}"}
         ]]
     }
-    await send_admins(
+    admin_caption = (
         f"{'🧪 ТЕСТОВАЯ ЗАЯВКА — ПОДАРОК НЕ ВЫДАЁТСЯ' if is_test else '🎁 Новая заявка на выдачу Мишки'}\n"
         f"Заявка №{win_id}\n"
         f"Победитель: {display}\n"
         f"Чат: {chat.get('title') or chat_username}\n"
         f"Сообщение: {message['message_id']}\n"
-        f"Статус: ожидает решения",
-        keyboard
+        "Статус: ожидает решения"
     )
+    for admin_id in ADMIN_IDS:
+        await send_bear_photo(admin_id, admin_caption, keyboard=keyboard)
 
 async def show_stats(chat_id: int):
     with db_connect() as conn:
@@ -245,18 +333,75 @@ async def process_callback(callback: dict):
 
 async def process_private_command(message: dict):
     user = message.get("from") or {}
-    if not is_admin(int(user.get("id", 0))):
+    admin_id = int(user.get("id", 0))
+    if not is_admin(admin_id):
         return
+
+    chat_id = message["chat"]["id"]
     text_value = (message.get("text") or "").strip()
-    if text_value.startswith("/start"):
-        await safe_tg("sendMessage", {"chat_id": message["chat"]["id"], "text": "Привет! Я бот розыгрыша Мишки в чате @RollVSchat. Если ты выиграешь, я постараюсь прислать уведомление сюда."})
-    elif text_value.startswith("/stats"):
-        await show_stats(message["chat"]["id"])
-    elif text_value.startswith("/issued"):
+
+    # If /settext was used, the next private text/caption from this admin becomes the win message.
+    with db_connect() as conn:
+        session = conn.execute(
+            "SELECT action FROM admin_sessions WHERE admin_id=%s", (admin_id,)
+        ).fetchone()
+    if session and session["action"] == "set_win_message" and not text_value.startswith("/"):
+        if save_custom_win_message(message):
+            with db_connect() as conn:
+                conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
+            await safe_tg("sendMessage", {
+                "chat_id": chat_id,
+                "text": "✅ Текст победы сохранён! Он будет отправляться вместе с картинкой Мишки.\n\n"
+                        "Проверить: /preview\nИзменить: /settext"
+            })
+        else:
+            await safe_tg("sendMessage", {
+                "chat_id": chat_id,
+                "text": "Пришли обычное текстовое сообщение или подпись к фото. Пустое сообщение сохранить нельзя."
+            })
+        return
+
+    command = text_value.split()[0].split("@")[0] if text_value else ""
+    if command == "/start":
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Привет! Я бот розыгрыша Мишки в чате @RollVSchat.\n\n"
+            "Команды администратора:\n/stats — статистика\n/settext — задать текст победы\n"
+            "/preview — посмотреть сообщение\n/resettext — вернуть стандартный текст\n"
+            "/issued НОМЕР — отметить подарок выданным"})
+    elif command == "/stats":
+        await show_stats(chat_id)
+    elif command == "/settext":
+        with db_connect() as conn:
+            conn.execute("""
+                INSERT INTO admin_sessions(admin_id, action, created_at)
+                VALUES (%s, 'set_win_message', NOW())
+                ON CONFLICT (admin_id) DO UPDATE SET action='set_win_message', created_at=NOW()
+            """, (admin_id,))
+        await safe_tg("sendMessage", {
+            "chat_id": chat_id,
+            "text": "✍️ Отправь следующим сообщением текст, который бот будет публиковать при реальной победе.\n\n"
+                    "Можно использовать форматирование и Premium Emoji. Они сохранятся.\n"
+                    "Для отмены отправь /cancel."
+        })
+    elif command == "/cancel":
+        with db_connect() as conn:
+            conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Ожидание нового текста отменено."})
+    elif command == "/resettext":
+        with db_connect() as conn:
+            conn.execute("DELETE FROM bot_settings WHERE key='win_message'")
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "↩️ Возвращён стандартный текст победы."})
+    elif command == "/preview":
+        custom = get_custom_win_message()
+        if custom:
+            await send_bear_photo(chat_id, custom.get("text", ""), custom.get("entities"))
+        else:
+            await send_bear_photo(chat_id,
+                "🎉 Поздравляем!\nТебе выпал Мишка! Администратор свяжется с тобой для выдачи подарка.")
+    elif command == "/issued":
         parts = text_value.split()
         if len(parts) != 2 or not parts[1].isdigit():
             await safe_tg("sendMessage", {
-                "chat_id": message["chat"]["id"],
+                "chat_id": chat_id,
                 "text": "Формат: /issued НОМЕР_ЗАЯВКИ"
             })
             return
@@ -270,7 +415,7 @@ async def process_private_command(message: dict):
         reply = f"✅ Заявка №{win_id} отмечена как выданная." if row else (
             "Не нашёл одобренную заявку с таким номером."
         )
-        await safe_tg("sendMessage", {"chat_id": message["chat"]["id"], "text": reply})
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": reply})
 
 async def handle_update(update: dict):
     if "callback_query" in update:
