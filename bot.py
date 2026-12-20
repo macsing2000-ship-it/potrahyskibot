@@ -787,7 +787,7 @@ async def process_message(message: dict):
         if command == "/stats" and is_admin(int(user["id"])):
             await show_stats(int(user["id"]))
         elif command == "/panel" and is_admin(int(user["id"])):
-            await render_admin_panel(int(chat["id"]))
+            await render_admin_panel(int(user["id"]))
         return
 
     paid_stars = int(message.get("paid_star_count") or 0)
