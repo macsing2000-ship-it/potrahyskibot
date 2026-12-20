@@ -817,21 +817,21 @@ async def process_message(message: dict):
 
     display = user_label(user)
     custom = get_custom_win_message()
-        if custom:
-            personalized_text, personalized_entities = personalize_win_message(custom, user)
-            await send_bear_photo(
-                chat["id"], personalized_text, personalized_entities,
-                reply_to_message_id=message["message_id"]
-            )
-        else:
-            announcement = (
-                f"🎉 Поздравляем, {display}!\n"
-                "Тебе выпал Мишка! Администратор свяжется с тобой для выдачи подарка."
-            )
-            await send_bear_photo(
-                chat["id"], announcement,
-                reply_to_message_id=message["message_id"]
-            )
+    if custom:
+        personalized_text, personalized_entities = personalize_win_message(custom, user)
+        await send_bear_photo(
+            chat["id"], personalized_text, personalized_entities,
+            reply_to_message_id=message["message_id"]
+        )
+    else:
+        announcement = (
+            f"🎉 Поздравляем, {display}!\n"
+            "Тебе выпал Мишка! Администратор свяжется с тобой для выдачи подарка."
+        )
+        await send_bear_photo(
+            chat["id"], announcement,
+            reply_to_message_id=message["message_id"]
+        )
 
     # Личное уведомление победителю возможно только если он ранее запускал бота.
     await safe_tg("sendMessage", {
