@@ -384,11 +384,16 @@ async def pin_chat_message(chat_id: int, message_id: int):
     })
 
 
-async def start_star_battle(event_text: str):
+async def start_star_battle():
     chat_id = get_group_chat_id()
     if not chat_id:
         return False, "Сначала бот должен получить сообщение из @RollVSchat."
     cfg = get_star_battle_config()
+    announcement = get_setting("star_battle_event_text") or {}
+    event_text = str(announcement.get("text") or "").strip()
+    event_entities = announcement.get("entities") or []
+    if not event_text:
+        return False, "Сначала задай текст объявления кнопкой «Изменить текст объявления»."
     bot_info = await safe_tg("getMe", {})
     if not bot_info:
         return False, "Не удалось проверить права бота в группе."
@@ -413,7 +418,10 @@ async def start_star_battle(event_text: str):
         log.exception("Could not create STAR BATTLE event")
         return False, "Не удалось создать ивент. Проверь подключение к базе."
 
-    start = await safe_tg("sendMessage", {"chat_id": chat_id, "text": event_text})
+    start_payload = {"chat_id": chat_id, "text": event_text}
+    if event_entities:
+        start_payload["entities"] = event_entities
+    start = await safe_tg("sendMessage", start_payload)
     if not start:
         with db_connect() as conn:
             conn.execute("UPDATE star_battle_events SET status='cancelled', ended_at=NOW() WHERE id=%s", (event_id,))
@@ -644,10 +652,8 @@ async def process_panel_callback(callback: dict):
     message_id = msg.get("message_id")
     answer, target = "Готово", section
     if section == "star" and action == "start":
-        with db_connect() as conn:
-            conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_event_text', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_event_text', created_at=NOW()", (chat_id,))
-        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✍️ Пришли текст объявления для нового ивента «Гонка». Он будет опубликован без добавления текста от бота."})
-        answer, target = "Жду текст объявления.", "star"
+        _, answer = await start_star_battle()
+        target = "star"
     elif section == "star" and action == "text_set":
         with db_connect() as conn:
             conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_event_text', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_event_text', created_at=NOW()", (chat_id,))
@@ -1002,10 +1008,20 @@ async def process_private_command(message: dict):
         session = conn.execute(
             "SELECT action FROM admin_sessions WHERE admin_id=%s", (admin_id,)
         ).fetchone()
-    if session and session["action"] in ("set_win_message", "set_ad_message", "set_issued_id") and not text_value.startswith("/"):
+    if session and session["action"] in ("set_win_message", "set_ad_message", "set_issued_id", "set_event_text") and not text_value.startswith("/"):
         action = session["action"]
         content = message.get("text") or message.get("caption") or ""
         entities = message.get("entities") or message.get("caption_entities") or []
+        if action == "set_event_text":
+            if content.strip():
+                save_setting("star_battle_event_text", {"text": content, "entities": entities})
+                with db_connect() as conn:
+                    conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
+                await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✅ Текст объявления для «Гонки» сохранён. Теперь запуск использует его."})
+                await render_admin_panel(chat_id, "star")
+            else:
+                await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Текст не может быть пустым. Пришли объявление ещё раз."})
+            return
         if action == "set_issued_id":
             if content.strip().isdigit():
                 win_id = int(content.strip())
@@ -1178,21 +1194,8 @@ async def startup():
 
     # Show the admin command menu in each configured administrator's private chat.
     admin_commands = [
-        {"command": "start", "description": "Показать меню администратора"},
-        {"command": "panel", "description": "Открыть inline-панель"},
-        {"command": "stats", "description": "Статистика розыгрыша"},
-        {"command": "chance", "description": "Текущий шанс выпадения Мишки"},
-        {"command": "setchance", "description": "Изменить шанс выпадения"},
-        {"command": "limit", "description": "Дневной лимит побед"},
-        {"command": "setlimit", "description": "Изменить дневной лимит"},
-        {"command": "settext", "description": "Изменить текст победы"},
-        {"command": "preview", "description": "Предпросмотр сообщения победы"},
-        {"command": "resettext", "description": "Сбросить текст победы"},
-        {"command": "setad", "description": "Изменить рекламный текст"},
-        {"command": "previewad", "description": "Предпросмотр рекламы"},
-        {"command": "resetad", "description": "Сбросить рекламный текст"},
-        {"command": "issued", "description": "Отметить подарок выданным"},
-        {"command": "cancel", "description": "Отменить ввод текста"}
+        {"command": "start", "description": "Открыть меню администратора"},
+        {"command": "panel", "description": "Открыть панель управления"}
     ]
     for admin_id in ADMIN_IDS:
         await safe_tg("setMyCommands", {
