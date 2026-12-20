@@ -32,7 +32,6 @@ ADMIN_IDS = {
     if x.strip()
 }
 DEFAULT_WIN_CHANCE = float(os.getenv("WIN_CHANCE", "0.01"))
-TEST_USERNAME = os.getenv("TEST_USERNAME", "rydolf111").strip().lstrip("@").lower()
 DEFAULT_DAILY_WIN_LIMIT = 5
 BEAR_IMAGE = Path(__file__).with_name("bear.png")
 if not 0 <= DEFAULT_WIN_CHANCE <= 1:
@@ -794,19 +793,17 @@ async def process_message(message: dict):
     if not allow_raffle_message(message):
         return
 
-    # @rydolf111 is a dedicated test account: every eligible message wins in test mode.
-    # Test claims are marked separately and never count against the daily real-win limit.
-    is_test = (user.get("username") or "").strip().lstrip("@").lower() == TEST_USERNAME
-    if not is_test and random.random() >= get_win_chance():
+    # Every eligible message, including messages from former test accounts, uses the normal win chance.
+    is_test = False
+    if random.random() >= get_win_chance():
         return
 
     with db_connect() as conn:
         # Serialize real-win inserts so simultaneous messages cannot exceed the daily cap.
-        if not is_test:
-            conn.execute("SELECT pg_advisory_xact_lock(735192846)")
-            daily_limit = get_daily_win_limit()
-            if daily_real_wins_count(conn) >= daily_limit:
-                return
+        conn.execute("SELECT pg_advisory_xact_lock(735192846)")
+        daily_limit = get_daily_win_limit()
+        if daily_real_wins_count(conn) >= daily_limit:
+            return
         row = conn.execute("""
             INSERT INTO wins
                 (telegram_user_id, username, first_name, chat_id, chat_title, message_id, is_test)
@@ -819,17 +816,7 @@ async def process_message(message: dict):
         win_id = row["id"]
 
     display = user_label(user)
-    if is_test:
-        announcement = (
-            f"🧪 ТЕСТОВАЯ ПОБЕДА, {display}!\n"
-            "Проверка работы розыгрыша. Реальный подарок не начисляется."
-        )
-        await send_bear_photo(
-            chat["id"], announcement,
-            reply_to_message_id=message["message_id"]
-        )
-    else:
-        custom = get_custom_win_message()
+    custom = get_custom_win_message()
         if custom:
             personalized_text, personalized_entities = personalize_win_message(custom, user)
             await send_bear_photo(
@@ -846,9 +833,8 @@ async def process_message(message: dict):
                 reply_to_message_id=message["message_id"]
             )
 
-    # Личное уведомление обычному победителю возможно только если он ранее запускал бота.
-    if not is_test:
-        await safe_tg("sendMessage", {
+    # Личное уведомление победителю возможно только если он ранее запускал бота.
+    await safe_tg("sendMessage", {
             "chat_id": user["id"],
             "text": f"🎉 Поздравляем! Ты выиграл Мишку в чате {chat.get('title') or GROUP_CHAT_USERNAME}.\n"
                     "Администратор проверит заявку и выдаст подарок."
