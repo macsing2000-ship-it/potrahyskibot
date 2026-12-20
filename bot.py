@@ -14,6 +14,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
+from star_battle_logic import rank_unique_entries
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("potrahyskibot")
@@ -522,15 +523,13 @@ async def finalize_star_battle(event_id: int, force: bool = False):
             if not expired:
                 return False
         conn.execute("UPDATE star_battle_events SET status='finished', ended_at=NOW() WHERE id=%s", (event_id,))
-        winners = conn.execute("""
-            SELECT * FROM (
-                SELECT DISTINCT ON (telegram_user_id)
-                    telegram_user_id, username, first_name, created_at, id
-                FROM star_battle_entries WHERE event_id=%s
-                ORDER BY telegram_user_id, created_at DESC, id DESC
-            ) last_entry_per_user
-            ORDER BY created_at DESC, id DESC LIMIT %s
-        """, (event_id, event["winners_count"])).fetchall()
+        entries = conn.execute("""
+            SELECT telegram_user_id, username, first_name, created_at, id
+            FROM star_battle_entries
+            WHERE event_id=%s
+            ORDER BY created_at DESC, id DESC
+        """, (event_id,)).fetchall()
+        winners = rank_unique_entries(entries, int(event["winners_count"]))
 
     star_battle_wakeup.set()
     if winners:
