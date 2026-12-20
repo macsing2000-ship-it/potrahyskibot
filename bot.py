@@ -413,15 +413,15 @@ async def start_star_battle():
         log.exception("Could not create STAR BATTLE event")
         return False, "Не удалось создать ивент. Проверь подключение к базе."
 
-    prize_items = [item.strip() for item in cfg["prize_label"].split("\\n") if item.strip()][:2]
-    prize_text = "\\n".join(f"{i}. {item}" for i, item in enumerate(prize_items, 1))
+    prize_items = [item.strip() for item in cfg["prize_label"].split("\n") if item.strip()][:2]
+    prize_text = "\n".join(f"{i}. {item}" for i, item in enumerate(prize_items, 1))
     minutes, seconds = divmod(cfg["timer_seconds"], 60)
     start = await safe_tg("sendMessage", {"chat_id": chat_id, "text":
-        "⭐ PREMIUM EMOJI BATTLE НАЧАЛСЯ!\\n\\n"
-        "⭐ 1 платное сообщение в чате = сумма звёзд в сообщении.\\n"
-        f"🎯 Цель: продержаться {minutes} мин {seconds} сек без перебива.\\n\\n"
-        "🎁 Призы (1–2 место):\\n" + (prize_text or "1. Главный приз\\n2. Дополнительный приз") +
-        "\\n\\nПобедитель — лидер, после которого истечёт таймер. Следующие места получают предыдущие лидеры."})
+        "⭐ PREMIUM EMOJI BATTLE НАЧАЛСЯ!\n\n"
+        "⭐ 1 платное сообщение в чате = сумма звёзд в сообщении.\n"
+        f"🎯 Цель: продержаться {minutes} мин {seconds} сек без перебива.\n\n"
+        "🎁 Призы (1–2 место):\n" + (prize_text or "1. Главный приз\n2. Дополнительный приз") +
+        "\n\nПобедитель — лидер, после которого истечёт таймер. Следующие места получают предыдущие лидеры."})
     if not start:
         with db_connect() as conn:
             conn.execute("UPDATE star_battle_events SET status='cancelled', ended_at=NOW() WHERE id=%s", (event_id,))
