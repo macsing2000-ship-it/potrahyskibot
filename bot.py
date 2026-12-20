@@ -390,6 +390,12 @@ async def start_star_battle():
     if not chat_id:
         return False, "Сначала бот должен получить сообщение из @RollVSchat."
     cfg = get_star_battle_config()
+    bot_info = await safe_tg("getMe", {})
+    if not bot_info:
+        return False, "Не удалось проверить права бота в группе."
+    member = await safe_tg("getChatMember", {"chat_id": chat_id, "user_id": bot_info["id"]})
+    if not member or member.get("status") != "administrator" or not member.get("can_pin_messages"):
+        return False, "Для запуска STAR BATTLE сделай бота администратором @RollVSchat и выдай право закреплять сообщения."
     try:
         with db_connect() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 735192848))", (str(chat_id),))
