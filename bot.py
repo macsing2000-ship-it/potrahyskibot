@@ -979,7 +979,8 @@ async def process_message(message: dict):
         f"Сообщение: {message['message_id']}\n"
         "Статус: ожидает решения"
     )
-    for admin_id in ADMIN_IDS:
+    recipients = [TENANT_OWNER_ID.get()] if TENANT_OWNER_ID.get() is not None else list(ADMIN_IDS)
+    for admin_id in recipients:
         await send_bear_photo(admin_id, admin_caption, keyboard=keyboard)
 
 async def show_stats(chat_id: int):
