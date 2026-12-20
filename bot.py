@@ -611,7 +611,16 @@ def render_panel_keyboard(section: str):
             [{"text": "⬅️ Назад", "callback_data": "panel:main"}]
         ],
         "stats": [[{"text": "⬅️ Назад", "callback_data": "panel:main"}]],
-        "settings": [[{"text": "⬅️ Назад", "callback_data": "panel:main"}]]
+        "settings": [
+            [{"text": "✍️ Изменить текст победы", "callback_data": "panel:settings:wintext_set"}],
+            [{"text": "👁 Предпросмотр текста", "callback_data": "panel:settings:wintext_preview"},
+             {"text": "↩️ Сбросить текст", "callback_data": "panel:settings:wintext_reset"}],
+            [{"text": "📢 Изменить рекламу", "callback_data": "panel:settings:ad_set"}],
+            [{"text": "👁 Предпросмотр рекламы", "callback_data": "panel:settings:ad_preview"},
+             {"text": "🗑 Удалить рекламу", "callback_data": "panel:settings:ad_reset"}],
+            [{"text": "🎁 Отметить подарок выданным", "callback_data": "panel:settings:issued_start"}],
+            [{"text": "⬅️ Назад", "callback_data": "panel:main"}]
+        ]
     }
     return {"inline_keyboard": menus.get(section, menus["main"])}
 
@@ -630,7 +639,7 @@ async def render_admin_panel(chat_id: int, section: str = "main", message_id=Non
                      + "Лимит: 5 учитываемых сообщений за 10 минут.\nМинимальный интервал: 10 секунд.\n"
                      + "Одинаковые сообщения подряд не учитываются."),
         "raffle": f"🎁 ОБЫЧНЫЙ РОЗЫГРЫШ\nШанс: {get_win_chance() * 100:g}%\nДневной лимит: {get_daily_win_limit()} реальных побед.",
-        "settings": f"⚙️ НАСТРОЙКИ\nГруппа: @{GROUP_CHAT_USERNAME}\nПризы STAR BATTLE: NFT (выдача подтверждается администратором)."
+        "settings": f"⚙️ НАСТРОЙКИ\nГруппа: @{GROUP_CHAT_USERNAME}\nПриз STAR BATTLE: NFT (выдача подтверждается администратором).\n\nЗдесь можно менять тексты победы и рекламы, смотреть предпросмотр и отмечать выдачу подарков."
     }
     if section == "stats":
         with db_connect() as conn:
@@ -694,6 +703,62 @@ async def process_panel_callback(callback: dict):
         limit = min(1000, max(1, get_daily_win_limit() + (1 if action == "limit_up" else -1)))
         save_setting("daily_win_limit", {"limit": limit})
         answer = f"Дневной лимит: {limit}."
+    elif section == "settings" and action == "wintext_set":
+        with db_connect() as conn:
+            conn.execute("""
+                INSERT INTO admin_sessions(admin_id, action, created_at)
+                VALUES (%s, 'set_win_message', NOW())
+                ON CONFLICT (admin_id) DO UPDATE SET action='set_win_message', created_at=NOW()
+            """, (chat_id,))
+        await safe_tg("sendMessage", {"chat_id": chat_id,
+            "text": "✍️ Отправь следующим сообщением новый текст победы. Форматирование и Premium Emoji сохраняются. Для ника победителя используй @username. Отмена: /cancel."})
+        answer = "Жду новый текст победы."
+    elif section == "settings" and action == "wintext_preview":
+        custom = get_custom_win_message()
+        if custom:
+            await send_bear_photo(chat_id, custom.get("text", ""), custom.get("entities"))
+        else:
+            await send_bear_photo(chat_id, "🎉 Поздравляем!\nТебе выпал Мишка! Администратор свяжется с тобой для выдачи подарка.")
+        answer = "Предпросмотр отправлен."
+    elif section == "settings" and action == "wintext_reset":
+        with db_connect() as conn:
+            conn.execute("DELETE FROM bot_settings WHERE key='win_message'")
+        answer = "Возвращён стандартный текст победы."
+    elif section == "settings" and action == "ad_set":
+        with db_connect() as conn:
+            conn.execute("""
+                INSERT INTO admin_sessions(admin_id, action, created_at)
+                VALUES (%s, 'set_ad_message', NOW())
+                ON CONFLICT (admin_id) DO UPDATE SET action='set_ad_message', created_at=NOW()
+            """, (chat_id,))
+        await safe_tg("sendMessage", {"chat_id": chat_id,
+            "text": "📢 Отправь следующим сообщением рекламный текст. Форматирование сохранится. Кнопка покупки добавится автоматически. Отмена: /cancel."})
+        answer = "Жду рекламный текст."
+    elif section == "settings" and action == "ad_preview":
+        ad = get_setting("ad_message")
+        if not ad:
+            answer = "Рекламный текст ещё не задан."
+        else:
+            keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL}]]}
+            payload = {"chat_id": chat_id, "text": ad.get("text", ""), "reply_markup": keyboard}
+            if ad.get("entities"):
+                payload["entities"] = ad["entities"]
+            await safe_tg("sendMessage", payload)
+            answer = "Предпросмотр рекламы отправлен."
+    elif section == "settings" and action == "ad_reset":
+        with db_connect() as conn:
+            conn.execute("DELETE FROM bot_settings WHERE key='ad_message'")
+        answer = "Рекламный текст удалён."
+    elif section == "settings" and action == "issued_start":
+        with db_connect() as conn:
+            conn.execute("""
+                INSERT INTO admin_sessions(admin_id, action, created_at)
+                VALUES (%s, 'set_issued_id', NOW())
+                ON CONFLICT (admin_id) DO UPDATE SET action='set_issued_id', created_at=NOW()
+            """, (chat_id,))
+        await safe_tg("sendMessage", {"chat_id": chat_id,
+            "text": "🎁 Пришли номер одобренной заявки, подарок по которой уже выдан. Отмена: /cancel."})
+        answer = "Жду номер заявки."
     await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": answer,
         "show_alert": section == "star" and action == "start" and answer != "STAR BATTLE запущен в группе!"})
     await render_admin_panel(chat_id, target, message_id)
@@ -942,10 +1007,30 @@ async def process_private_command(message: dict):
         session = conn.execute(
             "SELECT action FROM admin_sessions WHERE admin_id=%s", (admin_id,)
         ).fetchone()
-    if session and session["action"] in ("set_win_message", "set_ad_message") and not text_value.startswith("/"):
+    if session and session["action"] in ("set_win_message", "set_ad_message", "set_issued_id") and not text_value.startswith("/"):
         action = session["action"]
         content = message.get("text") or message.get("caption") or ""
         entities = message.get("entities") or message.get("caption_entities") or []
+        if action == "set_issued_id":
+            if content.strip().isdigit():
+                win_id = int(content.strip())
+                with db_connect() as conn:
+                    row = conn.execute(
+                        "UPDATE wins SET status='issued', updated_at=NOW() "
+                        "WHERE id=%s AND status='approved' AND is_test=FALSE RETURNING telegram_user_id",
+                        (win_id,)
+                    ).fetchone()
+                    conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
+                if row:
+                    await safe_tg("sendMessage", {"chat_id": row["telegram_user_id"],
+                        "text": "🎁 Твой подарок отмечен администратором как выданный. Поздравляем!"})
+                    confirmation = f"✅ Заявка №{win_id} отмечена как выданная."
+                else:
+                    confirmation = "Не нашёл одобренную реальную заявку с таким номером."
+                await safe_tg("sendMessage", {"chat_id": chat_id, "text": confirmation})
+            else:
+                await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Пришли только номер заявки цифрами или /cancel."})
+            return
         if content.strip():
             if action == "set_win_message":
                 save_custom_win_message(message)
