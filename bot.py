@@ -688,21 +688,25 @@ async def process_panel_callback(callback: dict):
             conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_announcement_text', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_announcement_text', created_at=NOW()", (chat_id,))
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✍️ Пришли свой текст объявления. Бот добавит к нему сохранённый приз и отправит готовый вариант на проверку. В группу ничего не уйдёт, пока ты не нажмёшь «Опубликовать в чате».", "reply_markup": {"inline_keyboard": [[{"text": "Отмена", "callback_data": "panel:cancel"}]]}})
         answer = "Жду текст объявления."
-    elif section == "announcement" and action == "publish":
+    elif section == "announcement" and action in ("publish", "publish_main", "publish_dafika"):
         draft = get_setting("star_battle_announcement_draft")
         if not draft or not (draft.get("text") or "").strip():
             answer = "Черновик не найден или уже опубликован."
         else:
-            payload = {"chat_id": get_group_chat_id(), "text": draft["text"]}
-            if draft.get("entities"):
-                payload["entities"] = draft["entities"]
-            sent = await safe_tg("sendMessage", payload)
-            if sent:
-                with db_connect() as conn:
-                    conn.execute("DELETE FROM bot_settings WHERE key='star_battle_announcement_draft'")
-                answer = "✅ Объявление опубликовано в чате."
+            destination = get_group_chat_id() if action in ("publish", "publish_main") else await resolve_public_chat_id(EVENT_ONLY_CHAT_USERNAME)
+            if not destination:
+                answer = "Не удалось определить чат назначения. Проверь, что бот добавлен в нужный чат."
             else:
-                answer = "Не удалось опубликовать. Проверь права бота."
+                payload = {"chat_id": destination, "text": draft["text"]}
+                if draft.get("entities"):
+                    payload["entities"] = draft["entities"]
+                sent = await safe_tg("sendMessage", payload)
+                if sent:
+                    with db_connect() as conn:
+                        conn.execute("DELETE FROM bot_settings WHERE key='star_battle_announcement_draft'")
+                    answer = "✅ Объявление опубликовано в " + ("RollVS." if action in ("publish", "publish_main") else "Dafika.")
+                else:
+                    answer = "Не удалось опубликовать. Проверь права бота в выбранном чате."
     elif section == "announcement" and action == "cancel":
         with db_connect() as conn:
             conn.execute("DELETE FROM bot_settings WHERE key='star_battle_announcement_draft'")
@@ -1080,7 +1084,8 @@ async def process_private_command(message: dict):
                     "chat_id": chat_id, "text": final_text,
                     "entities": entities,
                     "reply_markup": {"inline_keyboard": [[
-                        {"text": "🚀 Опубликовать в чате", "callback_data": "panel:announcement:publish"},
+                        {"text": "🚀 Опубликовать: RollVS", "callback_data": "panel:announcement:publish_main"},
+                        {"text": "🚀 Опубликовать: Dafika", "callback_data": "panel:announcement:publish_dafika"},
                         {"text": "✖️ Отменить", "callback_data": "panel:announcement:cancel"}
                     ]]}
                 })
