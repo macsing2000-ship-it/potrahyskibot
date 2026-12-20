@@ -4,6 +4,7 @@ import json
 import hmac
 import random
 import logging
+from contextvars import ContextVar
 from pathlib import Path
 from contextlib import contextmanager
 from typing import Any
@@ -15,6 +16,11 @@ from psycopg.types.json import Jsonb
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 from star_battle_logic import rank_unique_entries
+import mirror_platform
+
+TENANT_SCHEMA = mirror_platform.tenant_schema
+TENANT_TOKEN = mirror_platform.tenant_token
+TENANT_OWNER_ID = mirror_platform.tenant_owner_id
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("potrahyskibot")
@@ -45,7 +51,14 @@ app = FastAPI(title="potrahyskibot")
 star_battle_wakeup = asyncio.Event()
 
 def db_connect():
-    return psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
+    conn = psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
+    schema = TENANT_SCHEMA.get()
+    if schema:
+        if not schema.startswith('tenant_') or not schema[7:].isalnum():
+            conn.close()
+            raise RuntimeError('Invalid tenant schema')
+        conn.execute('SET search_path TO ' + chr(34) + schema + chr(34))
+    return conn
 
 def init_db():
     with db_connect() as conn:
@@ -124,8 +137,9 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS raffle_activity_user_time_idx ON raffle_activity(chat_id, telegram_user_id, created_at DESC)")
 
 async def tg(method: str, payload: dict[str, Any]):
+    api = 'https://api.telegram.org/bot' + TENANT_TOKEN.get() if TENANT_TOKEN.get() else API
     async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.post(f"{API}/{method}", json=payload)
+        response = await client.post(f"{api}/{method}", json=payload)
         response.raise_for_status()
         data = response.json()
         if not data.get("ok"):
@@ -140,10 +154,13 @@ async def safe_tg(method: str, payload: dict[str, Any]):
         return None
 
 def is_admin(user_id: int) -> bool:
-    return user_id in ADMIN_IDS
+    owner_id = TENANT_OWNER_ID.get()
+    return user_id == owner_id if owner_id is not None else user_id in ADMIN_IDS
 
 async def send_admins(text: str, keyboard=None):
-    for admin_id in ADMIN_IDS:
+    tenant_owner = TENANT_OWNER_ID.get()
+    recipients = [tenant_owner] if tenant_owner is not None else list(ADMIN_IDS)
+    for admin_id in recipients:
         payload = {"chat_id": admin_id, "text": text}
         if keyboard:
             payload["reply_markup"] = keyboard
@@ -846,10 +863,15 @@ async def process_message(message: dict):
     if chat.get("type") not in ("group", "supergroup"):
         return
     chat_username = (chat.get("username") or "").lower()
-    if ALLOWED_GROUP_CHAT_USERNAMES and chat_username not in ALLOWED_GROUP_CHAT_USERNAMES:
+    if TENANT_SCHEMA.get():
+        with db_connect() as conn:
+            linked = conn.execute('SELECT chat_id FROM tenant_chat WHERE chat_id=%s', (int(chat['id']),)).fetchone()
+        if not linked:
+            return
+    elif ALLOWED_GROUP_CHAT_USERNAMES and chat_username not in ALLOWED_GROUP_CHAT_USERNAMES:
         return
 
-    if chat_username == GROUP_CHAT_USERNAME and not get_setting("group_chat_id"):
+    if not TENANT_SCHEMA.get() and chat_username == GROUP_CHAT_USERNAME and not get_setting("group_chat_id"):
         save_setting("group_chat_id", {"id": int(chat["id"])})
 
     user = message.get("from") or {}
@@ -1317,10 +1339,11 @@ async def startup():
     init_db()
     if not WEBHOOK_URL:
         raise RuntimeError("Set WEBHOOK_URL or deploy on Render with RENDER_EXTERNAL_URL available")
+    mirror_platform.init_registry()
     await tg("setWebhook", {
         "url": f"{WEBHOOK_URL}/telegram/webhook",
         "secret_token": WEBHOOK_SECRET,
-        "allowed_updates": ["message", "channel_post", "callback_query"],
+        "allowed_updates": ["message", "channel_post", "callback_query", "pre_checkout_query"],
         "drop_pending_updates": False
     })
     asyncio.create_task(star_battle_timer_loop())
