@@ -169,3 +169,7 @@ async def link_chat(chat: dict, actor_id: int, current_bot_id: int):
                       (Jsonb({"id":int(chat["id"])}),))
     finally:
         reset_context(tokens)
+
+def list_active_bots():
+    with db() as c:
+        return c.execute("SELECT * FROM mirror_bots WHERE status='active'").fetchall()
