@@ -25,6 +25,9 @@ def cipher():
         raise RuntimeError("MIRROR_TOKEN_ENCRYPTION_KEY is required before mirror onboarding")
     return Fernet(ENCRYPTION_KEY.encode())
 
+def encryption_ready() -> bool:
+    return bool(ENCRYPTION_KEY)
+
 def encrypt_token(token: str) -> str:
     return cipher().encrypt(token.encode()).decode()
 
