@@ -18,6 +18,8 @@ jobs:
           python-version: "3.12"
       - name: Compile bot
         run: python -m py_compile bot.py
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
       - name: Check feature handlers
         run: |
           python - <<'PY'
