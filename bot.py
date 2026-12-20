@@ -481,7 +481,10 @@ async def process_star_battle_message(message: dict, paid_stars: int):
 
 async def finalize_star_battle(event_id: int, force: bool = False):
     with db_connect() as conn:
-        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 735192848))", (f"event:{event_id}",))
+        event_chat = conn.execute("SELECT chat_id FROM star_battle_events WHERE id=%s", (event_id,)).fetchone()
+        if not event_chat:
+            return False
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 735192848))", (str(event_chat["chat_id"]),))
         event = conn.execute("SELECT * FROM star_battle_events WHERE id=%s FOR UPDATE", (event_id,)).fetchone()
         if not event or event["status"] != "active":
             return False
@@ -666,7 +669,7 @@ async def process_panel_callback(callback: dict):
     await render_admin_panel(chat_id, target, message_id)
 
 
-async def process_message
+async def process_message(message: dict):
     # Telegram forwards each channel post into its linked discussion group automatically.
     if await send_ad_comment(message):
         return
@@ -1065,6 +1068,7 @@ async def startup():
     # Show the admin command menu in each configured administrator's private chat.
     admin_commands = [
         {"command": "start", "description": "Показать меню администратора"},
+        {"command": "panel", "description": "Открыть inline-панель"},
         {"command": "stats", "description": "Статистика розыгрыша"},
         {"command": "chance", "description": "Текущий шанс выпадения Мишки"},
         {"command": "setchance", "description": "Изменить шанс выпадения"},
