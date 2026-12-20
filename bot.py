@@ -460,8 +460,9 @@ async def process_star_battle_message(message: dict, paid_stars: int):
     if expired_id:
         await finalize_star_battle(expired_id)
         return
-    if previous_status_message_id and previous_user_id != int(user['id']):
-        await safe_tg('editMessageText', {'chat_id': chat_id, 'message_id': previous_status_message_id, 'text': '❌ Ты потерял лидерство. Тебя перебили!'})
+    if previous_status_message_id:
+        previous_text = ('❌ Ты потерял лидерство. Тебя перебили!' if previous_user_id != int(user['id']) else '⏱ Ты обновил лидерство новым сообщением. Следи за таймером под последним сообщением.')
+        await safe_tg('editMessageText', {'chat_id': chat_id, 'message_id': previous_status_message_id, 'text': previous_text})
     seconds = get_star_battle_config()['timer_seconds']
     status = await safe_tg('sendMessage', {'chat_id': chat_id, 'reply_parameters': {'message_id': message['message_id']}, 'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'})
     if status:
