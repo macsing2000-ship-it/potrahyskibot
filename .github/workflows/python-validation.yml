@@ -1,0 +1,38 @@
+name: Python validation
+
+on:
+  push:
+    branches:
+      - feature/star-battle-antispam-admin-panel
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile bot
+        run: python -m py_compile bot.py
+      - name: Check feature handlers
+        run: |
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          tree = ast.parse(Path("bot.py").read_text(encoding="utf-8"))
+          names = {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+          required = {
+              "process_star_battle_message", "start_star_battle",
+              "finalize_star_battle", "star_battle_timer_loop",
+              "allow_raffle_message", "render_admin_panel",
+              "process_panel_callback"
+          }
+          missing = required - names
+          if missing:
+              raise SystemExit(f"Missing handlers: {sorted(missing)}")
+          print("Syntax and required feature handlers: OK")
+          PY
