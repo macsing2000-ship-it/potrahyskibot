@@ -114,7 +114,7 @@ async def register_bot(owner_id: int, token: str):
     # Install webhook only after durable registry write.
     await telegram(token, "setWebhook", {
       "url":f"{PUBLIC_WEBHOOK_URL}/telegram/mirror/{info['id']}",
-      "secret_token":secret, "allowed_updates":["message","callback_query","pre_checkout_query"]
+      "secret_token":secret, "allowed_updates":["message","channel_post","callback_query","pre_checkout_query"]
     })
     return info, schema
 
