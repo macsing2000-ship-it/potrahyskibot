@@ -343,7 +343,7 @@ def antispam_is_enabled():
 
 
 def allow_raffle_message(message: dict) -> bool:
-    """Limit counted raffle messages to 5/10 min and at least 10 sec apart."""
+    """Limit counted raffle messages to 5 per rolling 10 minutes and block consecutive duplicates."""
     if not antispam_is_enabled():
         return True
     user, chat = message.get("from") or {}, message.get("chat") or {}
@@ -358,13 +358,8 @@ def allow_raffle_message(message: dict) -> bool:
             WHERE chat_id=%s AND telegram_user_id=%s
             ORDER BY created_at DESC, id DESC LIMIT 1
         """, (chat_id, user_id)).fetchone()
-        if previous:
-            too_soon = conn.execute(
-                "SELECT %s::timestamptz > NOW() - INTERVAL '10 seconds' AS blocked",
-                (previous["created_at"],)
-            ).fetchone()["blocked"]
-            if too_soon or previous["normalized_text"] == normalized:
-                return False
+        if previous and previous["normalized_text"] == normalized:
+            return False
         count = conn.execute("""
             SELECT COUNT(*) AS n FROM raffle_activity
             WHERE chat_id=%s AND telegram_user_id=%s
@@ -801,12 +796,10 @@ async def process_message(message: dict):
                 "🤖 Я на связи! Бот работает и сообщения получает.\n\n"
                 "📊 Как учитываются сообщения в обычном розыгрыше:\n"
                 "• Учитываются обычные текстовые сообщения и подписи к медиа.\n"
-                "• Не чаще одного учитываемого сообщения в 10 секунд.\n"
                 "• Не более 5 учитываемых сообщений за скользящие 10 минут.\n"
                 "• Одинаковый текст подряд повторно не учитывается.\n"
-                "• Команды, сообщения ботов и платные сообщения Stars в обычный розыгрыш не идут.\n"
-                "• Каждое подходящее сообщение после этих проверок получает установленный шанс на победу.\n\n"
-                "⭐ Платные сообщения Stars учитываются отдельно в STAR BATTLE, если ивент запущен."
+                "• Команды и сообщения ботов не учитываются.\n"
+                "• Каждое подходящее сообщение после этих проверок получает установленный шанс на победу."
             )
         })
         return
