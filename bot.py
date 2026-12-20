@@ -647,6 +647,12 @@ async def process_panel_callback(callback: dict):
     parts = callback.get("data", "").split(":")
     section = parts[1] if len(parts) > 1 else "main"
     action = parts[2] if len(parts) > 2 else ""
+    if section == "cancel":
+        with db_connect() as conn:
+            conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (int((callback.get("from") or {}).get("id", 0)),))
+        await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Ввод отменён."})
+        await render_admin_panel(int((callback.get("from") or {}).get("id", 0)), "main", (callback.get("message") or {}).get("message_id"))
+        return
     msg = callback.get("message") or {}
     chat_id = int((msg.get("chat") or {}).get("id") or (callback.get("from") or {}).get("id"))
     message_id = msg.get("message_id")
@@ -657,7 +663,7 @@ async def process_panel_callback(callback: dict):
     elif section == "star" and action == "text_set":
         with db_connect() as conn:
             conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_event_text', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_event_text', created_at=NOW()", (chat_id,))
-        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✍️ Пришли новый текст объявления «Гонки». Он сохранится для следующих ивентов."})
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✍️ Пришли новый текст объявления «Гонки». Он сохранится для следующих ивентов.", "reply_markup": {"inline_keyboard": [[{"text": "Отмена", "callback_data": "panel:cancel"}]]}})
         answer = "Жду новый текст."
     elif section == "star" and action == "prize_set":
         with db_connect() as conn:
@@ -1008,7 +1014,7 @@ async def process_private_command(message: dict):
         session = conn.execute(
             "SELECT action FROM admin_sessions WHERE admin_id=%s", (admin_id,)
         ).fetchone()
-    if session and session["action"] in ("set_win_message", "set_ad_message", "set_issued_id", "set_event_text") and not text_value.startswith("/"):
+    if session and session["action"] in ("set_win_message", "set_ad_message", "set_issued_id", "set_event_text", "set_chance", "set_limit", "set_prize") and not text_value.startswith("/"):
         action = session["action"]
         content = message.get("text") or message.get("caption") or ""
         entities = message.get("entities") or message.get("caption_entities") or []
