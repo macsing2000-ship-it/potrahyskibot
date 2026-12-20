@@ -111,6 +111,7 @@ def init_db():
             )
         """)
         conn.execute("ALTER TABLE star_battle_entries ADD COLUMN IF NOT EXISTS status_message_id BIGINT")
+        conn.execute("ALTER TABLE star_battle_entries ADD COLUMN IF NOT EXISTS status_bucket INTEGER")
         conn.execute("CREATE INDEX IF NOT EXISTS star_battle_entries_rank_idx ON star_battle_entries(event_id, created_at DESC, id DESC)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS raffle_activity (
@@ -475,7 +476,8 @@ async def process_star_battle_message(message: dict, paid_stars: int):
     status = await safe_tg('sendMessage', {'chat_id': chat_id, 'reply_parameters': {'message_id': message['message_id']}, 'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'})
     if status:
         with db_connect() as conn:
-            conn.execute('UPDATE star_battle_entries SET status_message_id=%s WHERE event_id=%s AND message_id=%s', (status['message_id'], event['id'], message['message_id']))
+            conn.execute('UPDATE star_battle_entries SET status_message_id=%s, status_bucket=%s WHERE event_id=%s AND message_id=%s',
+                         (status['message_id'], (seconds + 29) // 30, event['id'], message['message_id']))
     star_battle_wakeup.set()
 
 
@@ -531,16 +533,19 @@ async def finalize_star_battle(event_id: int, force: bool = False):
 
 
 async def star_battle_timer_loop():
+    """Keep leader replies alive; edit at 30-second boundaries, not every second."""
     while True:
         try:
             with db_connect() as conn:
                 rows = conn.execute('''
                     SELECT e.id, e.chat_id,
                            GREATEST(0, CEIL(EXTRACT(EPOCH FROM (e.deadline_at - NOW()))))::INTEGER AS remaining,
-                           leader.status_message_id
+                           leader.status_message_id, leader.message_id AS paid_message_id,
+                           leader.telegram_user_id, leader.status_bucket
                     FROM star_battle_events e
                     LEFT JOIN LATERAL (
-                        SELECT status_message_id FROM star_battle_entries
+                        SELECT status_message_id, message_id, telegram_user_id, status_bucket
+                        FROM star_battle_entries
                         WHERE event_id=e.id ORDER BY created_at DESC, id DESC LIMIT 1
                     ) leader ON TRUE
                     WHERE e.status='active' ORDER BY e.deadline_at LIMIT 20
@@ -549,8 +554,30 @@ async def star_battle_timer_loop():
                 seconds = int(row['remaining'])
                 if seconds <= 0:
                     await finalize_star_battle(int(row['id']))
-                elif row['status_message_id']:
-                    await safe_tg('editMessageText', {'chat_id': row['chat_id'], 'message_id': row['status_message_id'], 'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'})
+                    continue
+                bucket = (seconds + 29) // 30
+                status_id = row['status_message_id']
+                if not status_id:
+                    # A transient Telegram failure on the first reply must not leave the leader without a timer.
+                    status = await safe_tg('sendMessage', {
+                        'chat_id': row['chat_id'],
+                        'reply_parameters': {'message_id': row['paid_message_id']},
+                        'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'
+                    })
+                    if status:
+                        with db_connect() as conn:
+                            conn.execute('UPDATE star_battle_entries SET status_message_id=%s, status_bucket=%s WHERE event_id=%s AND message_id=%s',
+                                         (status['message_id'], bucket, row['id'], row['paid_message_id']))
+                    continue
+                if row['status_bucket'] != bucket:
+                    edited = await safe_tg('editMessageText', {
+                        'chat_id': row['chat_id'], 'message_id': status_id,
+                        'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'
+                    })
+                    if edited:
+                        with db_connect() as conn:
+                            conn.execute('UPDATE star_battle_entries SET status_bucket=%s WHERE event_id=%s AND message_id=%s',
+                                         (bucket, row['id'], row['paid_message_id']))
             try:
                 await asyncio.wait_for(star_battle_wakeup.wait(), timeout=1.0)
                 star_battle_wakeup.clear()
