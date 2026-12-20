@@ -549,19 +549,19 @@ def render_panel_keyboard(section: str):
     menus = {
         "main": [
             [{"text": "🎁 Обычный розыгрыш", "callback_data": "panel:raffle"}],
-            [{"text": "⭐ STAR BATTLE", "callback_data": "panel:star"}],
-            [{"text": "⏱ Настройки таймера", "callback_data": "panel:timer"}],
-            [{"text": "🛡 Антиспам", "callback_data": "panel:antispam"}],
+            [{"text": "🏁 Гонка", "callback_data": "panel:star"}],
             [{"text": "📊 Статистика", "callback_data": "panel:stats"}],
             [{"text": "⚙️ Настройки", "callback_data": "panel:settings"}]
         ],
         "star": [
-            [{"text": "▶️ Запустить ивент", "callback_data": "panel:star:start"},
+            [{"text": "▶️ Создать ивент", "callback_data": "panel:star:start"},
              {"text": "⏹ Завершить", "callback_data": "panel:star:stop"}],
+            [{"text": "✍️ Изменить текст объявления", "callback_data": "panel:star:text_set"}],
             [{"text": "🏆 Победителей −1", "callback_data": "panel:winners:down"},
              {"text": "🏆 Победителей +1", "callback_data": "panel:winners:up"}],
             [{"text": "⏱ Таймер −15 сек", "callback_data": "panel:timer:down"},
              {"text": "⏱ Таймер +15 сек", "callback_data": "panel:timer:up"}],
+            [{"text": "🎁 Изменить приз", "callback_data": "panel:star:prize_set"}],
             [{"text": "⬅️ Назад", "callback_data": "panel:main"}]
         ],
         "timer": [
@@ -576,8 +576,12 @@ def render_panel_keyboard(section: str):
         "raffle": [
             [{"text": "Шанс −0.5%", "callback_data": "panel:raffle:chance_down"},
              {"text": "Шанс +0.5%", "callback_data": "panel:raffle:chance_up"}],
+            [{"text": "✏️ Указать шанс", "callback_data": "panel:raffle:chance_set"}],
             [{"text": "Лимит −1", "callback_data": "panel:raffle:limit_down"},
              {"text": "Лимит +1", "callback_data": "panel:raffle:limit_up"}],
+            [{"text": "✏️ Указать лимит", "callback_data": "panel:raffle:limit_set"}],
+            [{"text": "🛡 Антиспам: вкл/выкл", "callback_data": "panel:antispam:toggle"}],
+            [{"text": "📊 Статистика", "callback_data": "panel:stats"}],
             [{"text": "⬅️ Назад", "callback_data": "panel:main"}]
         ],
         "stats": [[{"text": "⬅️ Назад", "callback_data": "panel:main"}]],
@@ -601,14 +605,14 @@ async def render_admin_panel(chat_id: int, section: str = "main", message_id=Non
         active = conn.execute("SELECT id FROM star_battle_events WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
     texts = {
         "main": "🛠 ПАНЕЛЬ УПРАВЛЕНИЯ\nВыбери раздел:",
-        "star": ("⭐ STAR BATTLE\n" + f"Статус: {'активен (№' + str(active['id']) + ')' if active else 'не запущен'}\n"
-                 + f"Таймер: {cfg['timer_seconds']} сек.\nПобедителей: {cfg['winners_count']}\nПриз: {cfg['prize_label']}\n\n"
-                 + "Платные сообщения перебивают лидера и перезапускают таймер."),
+        "star": ("🏁 ГОНКА\n" + f"Статус: {'активна (№' + str(active['id']) + ')' if active else 'не запущена'}\n"
+                 + f"Таймер: {cfg['timer_seconds']} сек.\nПобедителей: {cfg['winners_count']}\nПриз: {cfg['prize_label']}\n"
+                 + "Текст объявления меняется отдельной кнопкой."),
         "timer": f"⏱ НАСТРОЙКА ТАЙМЕРА\nТекущая длительность: {cfg['timer_seconds']} сек.",
         "antispam": ("🛡 АНТИСПАМ\n" + f"Статус: {'включён' if antispam_is_enabled() else 'выключен'}\n"
                      + "Лимит: 5 учитываемых сообщений за 10 минут.\n"
                      + "Одинаковые сообщения подряд не учитываются."),
-        "raffle": f"🎁 ОБЫЧНЫЙ РОЗЫГРЫШ\nШанс: {get_win_chance() * 100:g}%\nДневной лимит: {get_daily_win_limit()} реальных побед.",
+        "raffle": f"🎁 ОБЫЧНЫЙ РОЗЫГРЫШ\nШанс: {get_win_chance() * 100:g}%\nДневной лимит: {get_daily_win_limit()} реальных побед.\nАнтиспам: {'включён' if antispam_is_enabled() else 'выключен'}.",
         "settings": f"⚙️ НАСТРОЙКИ\nГруппа: @{GROUP_CHAT_USERNAME}\nПриз STAR BATTLE: NFT (выдача подтверждается администратором).\n\nЗдесь можно менять тексты победы и рекламы, смотреть предпросмотр и отмечать выдачу подарков."
     }
     if section == "stats":
@@ -640,8 +644,20 @@ async def process_panel_callback(callback: dict):
     message_id = msg.get("message_id")
     answer, target = "Готово", section
     if section == "star" and action == "start":
-        _, answer = await start_star_battle()
-        target = "star"
+        with db_connect() as conn:
+            conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_event_text', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_event_text', created_at=NOW()", (chat_id,))
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✍️ Пришли текст объявления для нового ивента «Гонка». Он будет опубликован без добавления текста от бота."})
+        answer, target = "Жду текст объявления.", "star"
+    elif section == "star" and action == "text_set":
+        with db_connect() as conn:
+            conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_event_text', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_event_text', created_at=NOW()", (chat_id,))
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✍️ Пришли новый текст объявления «Гонки». Он сохранится для следующих ивентов."})
+        answer = "Жду новый текст."
+    elif section == "star" and action == "prize_set":
+        with db_connect() as conn:
+            conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_prize', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_prize', created_at=NOW()", (chat_id,))
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "🎁 Пришли приз или призы, каждый с новой строки."})
+        answer = "Жду призы."
     elif section == "star" and action == "stop":
         with db_connect() as conn:
             row = conn.execute("SELECT id FROM star_battle_events WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
@@ -665,14 +681,20 @@ async def process_panel_callback(callback: dict):
         enabled = not antispam_is_enabled()
         save_setting("antispam_enabled", {"enabled": enabled})
         answer = "Антиспам включён." if enabled else "Антиспам выключен."
-    elif section == "raffle" and action.startswith("chance_"):
+    elif section == "raffle" and action in ("chance_up", "chance_down"):
         chance = min(100.0, max(0.01, round(get_win_chance() * 100 + (0.5 if action == "chance_up" else -0.5), 2)))
         save_setting("win_chance", {"percent": chance})
         answer = f"Шанс: {chance:g}%."
-    elif section == "raffle" and action.startswith("limit_"):
+    elif section == "raffle" and action in ("limit_up", "limit_down"):
         limit = min(1000, max(1, get_daily_win_limit() + (1 if action == "limit_up" else -1)))
         save_setting("daily_win_limit", {"limit": limit})
         answer = f"Дневной лимит: {limit}."
+    elif section == "raffle" and action in ("chance_set", "limit_set"):
+        session_action = "set_chance" if action == "chance_set" else "set_limit"
+        with db_connect() as conn:
+            conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, %s, NOW()) ON CONFLICT (admin_id) DO UPDATE SET action=EXCLUDED.action, created_at=NOW()", (chat_id, session_action))
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Введи шанс в процентах (0.01–100)." if action == "chance_set" else "Введи дневной лимит (1–1000)."})
+        answer = "Жду значение."
     elif section == "settings" and action == "wintext_set":
         with db_connect() as conn:
             conn.execute("""
