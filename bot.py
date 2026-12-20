@@ -477,7 +477,7 @@ async def process_star_battle_message(message: dict, paid_stars: int):
     if status:
         with db_connect() as conn:
             conn.execute('UPDATE star_battle_entries SET status_message_id=%s, status_bucket=%s WHERE event_id=%s AND message_id=%s',
-                         (status['message_id'], (seconds + 29) // 30, event['id'], message['message_id']))
+                         (status['message_id'], (seconds + 9) // 10, event['id'], message['message_id']))
     star_battle_wakeup.set()
 
 
@@ -533,7 +533,7 @@ async def finalize_star_battle(event_id: int, force: bool = False):
 
 
 async def star_battle_timer_loop():
-    """Keep leader replies alive; edit at 30-second boundaries, not every second."""
+    """Keep leader replies alive; edit at 10-second boundaries, not every second."""
     while True:
         try:
             with db_connect() as conn:
@@ -555,7 +555,7 @@ async def star_battle_timer_loop():
                 if seconds <= 0:
                     await finalize_star_battle(int(row['id']))
                     continue
-                bucket = (seconds + 29) // 30
+                bucket = (seconds + 9) // 10
                 status_id = row['status_message_id']
                 if not status_id:
                     # A transient Telegram failure on the first reply must not leave the leader without a timer.
