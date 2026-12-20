@@ -1379,8 +1379,11 @@ async def handle_update(update: dict):
             try:
                 info, schema = await mirror_platform.register_bot(user_id, text_value)
                 mirror_platform.clear_state(user_id)
+                mirror_row = mirror_platform.find_bot(int(info["id"]))
+                asyncio.create_task(run_mirror_timer(mirror_row))
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": f"✅ Бот @{info.get('username')} подключён! Теперь добавь его в свою группу, назначь администратором и отправь там /connect."})
+                    "text": f"✅ Бот @{info.get('username')} подключён! Теперь добавь его в свою группу, назначь администратором и отправь там /connect.",
+                    "reply_markup": {"inline_keyboard": [[{"text": "➕ Подключить свой чат", "callback_data": "mirror:connect"}]]}})
             except Exception as exc:
                 log.exception("Mirror bot registration failed")
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
