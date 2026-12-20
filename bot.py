@@ -792,6 +792,24 @@ async def process_message(message: dict):
     if not user or user.get("is_bot") or not user.get("id"):
         return
     text_value = message.get("text") or message.get("caption") or ""
+    # Public heartbeat/help reply: exact standalone "бот" only, not substrings.
+    if text_value.strip().casefold() == "бот":
+        await safe_tg("sendMessage", {
+            "chat_id": chat["id"],
+            "reply_parameters": {"message_id": message["message_id"]},
+            "text": (
+                "🤖 Я на связи! Бот работает и сообщения получает.\n\n"
+                "📊 Как учитываются сообщения в обычном розыгрыше:\n"
+                "• Учитываются обычные текстовые сообщения и подписи к медиа.\n"
+                "• Не чаще одного учитываемого сообщения в 10 секунд.\n"
+                "• Не более 5 учитываемых сообщений за скользящие 10 минут.\n"
+                "• Одинаковый текст подряд повторно не учитывается.\n"
+                "• Команды, сообщения ботов и платные сообщения Stars в обычный розыгрыш не идут.\n"
+                "• Каждое подходящее сообщение после этих проверок получает установленный шанс на победу.\n\n"
+                "⭐ Платные сообщения Stars учитываются отдельно в STAR BATTLE, если ивент запущен."
+            )
+        })
+        return
     if text_value.startswith("/"):
         command = text_value.split()[0].split("@")[0]
         if command == "/stats" and is_admin(int(user["id"])):
