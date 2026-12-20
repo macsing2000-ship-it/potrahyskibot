@@ -19,3 +19,7 @@ services:
         value: "RollVSchat"
       - key: WIN_CHANCE
         value: "0.01"
+      - key: MIRROR_PRICE_STARS
+        value: "1"
+      - key: MIRROR_TOKEN_ENCRYPTION_KEY
+        sync: false
