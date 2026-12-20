@@ -1337,6 +1337,11 @@ async def handle_update(update: dict):
         data = callback.get("data", "")
         actor_id = int((callback.get("from") or {}).get("id", 0))
         if data == "mirror:buy" and TENANT_SCHEMA.get() is None:
+            if not mirror_platform.encryption_ready():
+                await safe_tg("sendMessage", {"chat_id": actor_id,
+                    "text": "Создание зеркал пока не включено: администратору нужно добавить MIRROR_TOKEN_ENCRYPTION_KEY в Render. Оплату пока не принимаю."})
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Настройка сервера ещё не завершена."})
+                return
             link = await mirror_platform.create_invoice(BOT_TOKEN, actor_id)
             await safe_tg("sendMessage", {"chat_id": actor_id,
                 "text": f"Оплата создания зеркала: {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
