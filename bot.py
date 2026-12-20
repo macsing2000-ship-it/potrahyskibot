@@ -435,7 +435,6 @@ async def start_star_battle():
         await safe_tg("editMessageText", {"chat_id": chat_id, "message_id": start["message_id"],
                                           "text": "STAR BATTLE отменён: не удалось создать таймер."})
         return False, "Не удалось создать таймер. Ивент отменён."
-    await pin_chat_message(chat_id, int(timer["message_id"]))
     with db_connect() as conn:
         conn.execute("UPDATE star_battle_events SET start_message_id=%s, timer_message_id=%s WHERE id=%s",
                      (start["message_id"], timer["message_id"], event_id))
@@ -492,7 +491,6 @@ async def process_star_battle_message(message: dict, paid_stars: int):
     else:
         timer = await safe_tg("sendMessage", {"chat_id": chat_id, "text": timer_text})
         if timer:
-            await pin_chat_message(chat_id, int(timer["message_id"]))
             with db_connect() as conn:
                 conn.execute("UPDATE star_battle_events SET timer_message_id=%s WHERE id=%s",
                              (timer["message_id"], event["id"]))
