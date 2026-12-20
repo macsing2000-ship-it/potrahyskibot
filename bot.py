@@ -446,6 +446,7 @@ async def process_star_battle_message(message: dict, paid_stars: int):
     chat, user = message.get("chat") or {}, message.get("from") or {}
     chat_id = int(chat["id"])
     expired_id = None
+    previous_leader = None
     with db_connect() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 735192848))", (str(chat_id),))
         event = conn.execute("""
@@ -459,6 +460,10 @@ async def process_star_battle_message(message: dict, paid_stars: int):
         if expired:
             expired_id = int(event["id"])
         else:
+            previous_leader = conn.execute("""
+                SELECT telegram_user_id FROM star_battle_entries
+                WHERE event_id=%s ORDER BY created_at DESC, id DESC LIMIT 1
+            """, (event["id"],)).fetchone()
             inserted = conn.execute("""
                 INSERT INTO star_battle_entries(event_id, telegram_user_id, username, first_name, message_id, paid_star_count)
                 VALUES (%s, %s, %s, %s, %s, %s)
@@ -481,7 +486,13 @@ async def process_star_battle_message(message: dict, paid_stars: int):
         state = conn.execute("SELECT timer_message_id, timer_seconds FROM star_battle_events WHERE id=%s",
                              (event["id"],)).fetchone()
     name = f"@{leader['username']}" if leader and leader.get("username") else (leader.get("first_name") or "Участник")
-    timer_text = (f"⚡ Лидер: {name}\n💫 Оплачено за сообщение: {paid_stars} ⭐\n"
+    if not previous_leader:
+        lead_notice = "Первое платное сообщение — новый лидер!"
+    elif int(previous_leader["telegram_user_id"]) != int(user["id"]):
+        lead_notice = "⚡ Предыдущего лидера перебили!"
+    else:
+        lead_notice = "Текущий лидер укрепил позицию и перезапустил таймер."
+    timer_text = (f"⚡ Лидер: {name}\n{lead_notice}\n💫 Оплачено за сообщение: {paid_stars} ⭐\n"
                   f"⏱ Таймер перезапущен: {state['timer_seconds']} сек.\n"
                   "Следующее платное сообщение может перехватить лидерство!")
     if state["timer_message_id"]:
