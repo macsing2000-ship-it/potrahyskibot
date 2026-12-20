@@ -186,9 +186,9 @@ async def send_bear_photo(chat_id: int, caption: str = "", caption_entities=None
 
     try:
         async with httpx.AsyncClient(timeout=30) as client:
+            photo_api = "https://api.telegram.org/bot" + TENANT_TOKEN.get() if TENANT_TOKEN.get() else API
             with BEAR_IMAGE.open("rb") as image_file:
-                photo_api = "https://api.telegram.org/bot" + TENANT_TOKEN.get() if TENANT_TOKEN.get() else API
-            response = await client.post(
+                response = await client.post(
                     f"{photo_api}/sendPhoto",
                     data=data,
                     files={"photo": ("bear.png", image_file, "image/png")},
