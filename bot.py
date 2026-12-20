@@ -374,6 +374,8 @@ def allow_raffle_message(message: dict) -> bool:
             INSERT INTO raffle_activity(telegram_user_id, chat_id, message_id, normalized_text)
             VALUES (%s, %s, %s, %s) ON CONFLICT (chat_id, message_id) DO NOTHING
         """, (user_id, chat_id, message_id, normalized))
+        if message_id % 200 == 0:
+            conn.execute("DELETE FROM raffle_activity WHERE created_at < NOW() - INTERVAL '2 days'")
     return True
 
 
@@ -471,12 +473,20 @@ async def process_star_battle_message(message: dict, paid_stars: int):
         state = conn.execute("SELECT timer_message_id, timer_seconds FROM star_battle_events WHERE id=%s",
                              (event["id"],)).fetchone()
     name = f"@{leader['username']}" if leader and leader.get("username") else (leader.get("first_name") or "Участник")
-    await safe_tg("editMessageText", {
-        "chat_id": chat_id, "message_id": state["timer_message_id"],
-        "text": f"⚡ Лидер: {name}\n💫 Оплачено за сообщение: {paid_stars} ⭐\n"
-                f"⏱ Таймер перезапущен: {state['timer_seconds']} сек.\n"
-                "Следующее платное сообщение может перехватить лидерство!"
-    })
+    timer_text = (f"⚡ Лидер: {name}\n💫 Оплачено за сообщение: {paid_stars} ⭐\n"
+                  f"⏱ Таймер перезапущен: {state['timer_seconds']} сек.\n"
+                  "Следующее платное сообщение может перехватить лидерство!")
+    if state["timer_message_id"]:
+        await safe_tg("editMessageText", {
+            "chat_id": chat_id, "message_id": state["timer_message_id"], "text": timer_text
+        })
+    else:
+        timer = await safe_tg("sendMessage", {"chat_id": chat_id, "text": timer_text})
+        if timer:
+            await pin_chat_message(chat_id, int(timer["message_id"]))
+            with db_connect() as conn:
+                conn.execute("UPDATE star_battle_events SET timer_message_id=%s WHERE id=%s",
+                             (timer["message_id"], event["id"]))
 
 
 async def finalize_star_battle(event_id: int, force: bool = False):
@@ -680,7 +690,8 @@ async def process_message(message: dict):
     if GROUP_CHAT_USERNAME and chat_username != GROUP_CHAT_USERNAME:
         return
 
-    save_setting("group_chat_id", {"id": int(chat["id"])})
+    if not get_setting("group_chat_id"):
+        save_setting("group_chat_id", {"id": int(chat["id"])})
 
     user = message.get("from") or {}
     if not user or user.get("is_bot") or not user.get("id"):
