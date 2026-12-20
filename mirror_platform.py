@@ -110,6 +110,7 @@ async def register_bot(owner_id: int, token: str):
           (owner_id, info["id"], info.get("username") or "", info.get("first_name") or info.get("username") or "Mirror bot",
            encrypt_token(token), secret, schema))
         c.execute("CREATE SCHEMA IF NOT EXISTS " + '"' + schema + '"')
+    create_tenant_tables(schema)
     # Install webhook only after durable registry write.
     await telegram(token, "setWebhook", {
       "url":f"{PUBLIC_WEBHOOK_URL}/telegram/mirror/{info['id']}",
