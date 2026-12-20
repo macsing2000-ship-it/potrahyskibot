@@ -335,7 +335,7 @@ def get_star_battle_config():
     return {
         "timer_seconds": min(840, max(15, seconds)),
         "winners_count": min(10, max(1, count)),
-        "prize_label": str((prize.get("label") if prize else "NFT") or "NFT")[:80]
+        "prize_label": str((prize.get("label") if prize else "NFT (ссылка на него)\\nАлмаз") or "NFT (ссылка на него)\\nАлмаз")[:160]
     }
 
 
