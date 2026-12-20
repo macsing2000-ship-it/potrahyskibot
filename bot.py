@@ -24,6 +24,9 @@ DATABASE_URL = os.environ["DATABASE_URL"].strip()
 WEBHOOK_SECRET = os.environ["WEBHOOK_SECRET"].strip()
 WEBHOOK_URL = (os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
 GROUP_CHAT_USERNAME = os.getenv("GROUP_CHAT_USERNAME", "RollVSchat").strip().lstrip("@").lower()
+EVENT_ONLY_CHAT_USERNAME = os.getenv("EVENT_ONLY_CHAT_USERNAME", "chatdafika").strip().lstrip("@").lower()
+ALLOWED_GROUP_CHAT_USERNAMES = {name for name in (GROUP_CHAT_USERNAME, EVENT_ONLY_CHAT_USERNAME) if name}
+EVENT_ONLY_CHAT_USERNAMES = {EVENT_ONLY_CHAT_USERNAME} if EVENT_ONLY_CHAT_USERNAME else set()
 CHANNEL_USERNAME = os.getenv("CHANNEL_USERNAME", "RollVS").strip().lstrip("@").lower()
 AD_BUTTON_URL = "https://t.me/StFlow_bot?start=_tgr_4CwjyisxNDky"
 AD_BUTTON_TEXT = os.getenv("AD_BUTTON_TEXT", "⭐ Купить звёзды")
@@ -318,6 +321,11 @@ def get_group_chat_id():
     return int(row["chat_id"]) if row else None
 
 
+async def resolve_public_chat_id(username: str):
+    chat = await safe_tg("getChat", {"chat_id": f"@{username}"})
+    return int(chat["id"]) if chat and chat.get("id") else None
+
+
 def get_star_battle_config():
     timer, winners, prize = (
         get_setting("star_battle_timer"),
@@ -384,10 +392,10 @@ async def pin_chat_message(chat_id: int, message_id: int):
     })
 
 
-async def start_star_battle():
-    chat_id = get_group_chat_id()
+async def start_star_battle(chat_id: int | None = None):
+    chat_id = int(chat_id or get_group_chat_id() or 0)
     if not chat_id:
-        return False, "Сначала бот должен получить сообщение из @RollVSchat."
+        return False, "Не удалось определить чат для запуска гонки."
     cfg = get_star_battle_config()
     announcement = get_setting("star_battle_event_text") or {}
     event_text = str(announcement.get("text") or "").strip()
@@ -399,7 +407,7 @@ async def start_star_battle():
         return False, "Не удалось проверить права бота в группе."
     member = await safe_tg("getChatMember", {"chat_id": chat_id, "user_id": bot_info["id"]})
     if not member or member.get("status") != "administrator" or not member.get("can_pin_messages"):
-        return False, "Для запуска «Гонки» сделай бота администратором @RollVSchat и выдай право закреплять сообщения."
+        return False, f"Для запуска «Гонки» сделай бота администратором в чате {chat_id} и выдай право закреплять сообщения."
     try:
         with db_connect() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 735192848))", (str(chat_id),))
@@ -562,8 +570,10 @@ def render_panel_keyboard(section: str):
             [{"text": "⚙️ Настройки", "callback_data": "panel:settings"}]
         ],
         "star": [
-            [{"text": "▶️ Создать ивент", "callback_data": "panel:star:start"},
-             {"text": "⏹ Завершить", "callback_data": "panel:star:stop"}],
+            [{"text": "▶️ Гонка: RollVS", "callback_data": "panel:star:start_main"},
+             {"text": "▶️ Гонка: chatdafika", "callback_data": "panel:star:start_dafika"}],
+            [{"text": "⏹ Завершить RollVS", "callback_data": "panel:star:stop_main"},
+             {"text": "⏹ Завершить chatdafika", "callback_data": "panel:star:stop_dafika"}],
             [{"text": "✍️ Изменить текст объявления", "callback_data": "panel:star:text_set"}],
             [{"text": "📣 Создать объявление", "callback_data": "panel:star:announcement_set"}],
             [{"text": "🏆 Победителей −1", "callback_data": "panel:winners:down"},
@@ -658,8 +668,15 @@ async def process_panel_callback(callback: dict):
     chat_id = int((msg.get("chat") or {}).get("id") or (callback.get("from") or {}).get("id"))
     message_id = msg.get("message_id")
     answer, target = "Готово", section
-    if section == "star" and action == "start":
-        _, answer = await start_star_battle()
+    if section == "star" and action in ("start", "start_main", "start_dafika"):
+        if action == "start_dafika":
+            destination = await resolve_public_chat_id(EVENT_ONLY_CHAT_USERNAME)
+            if not destination:
+                answer = f"Не удалось найти @{EVENT_ONLY_CHAT_USERNAME}. Проверь, что бот добавлен в чат."
+            else:
+                _, answer = await start_star_battle(destination)
+        else:
+            _, answer = await start_star_battle(get_group_chat_id())
         target = "star"
     elif section == "star" and action == "text_set":
         with db_connect() as conn:
@@ -695,14 +712,15 @@ async def process_panel_callback(callback: dict):
             conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_prize', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_prize', created_at=NOW()", (chat_id,))
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": "🎁 Пришли приз в формате:\nНазвание NFT | ссылка на NFT\n\nНапример:\nRare Gift | https://t.me/nft/Example\n\nЕсли ссылки нет — просто пришли название."})
         answer = "Жду призы."
-    elif section == "star" and action == "stop":
+    elif section == "star" and action in ("stop", "stop_main", "stop_dafika"):
+        destination = get_group_chat_id() if action in ("stop", "stop_main") else await resolve_public_chat_id(EVENT_ONLY_CHAT_USERNAME)
         with db_connect() as conn:
-            row = conn.execute("SELECT id FROM star_battle_events WHERE status='active' ORDER BY id DESC LIMIT 1").fetchone()
+            row = conn.execute("SELECT id FROM star_battle_events WHERE chat_id=%s AND status='active' ORDER BY id DESC LIMIT 1", (destination,)).fetchone() if destination else None
         if row:
             await finalize_star_battle(int(row["id"]), force=True)
             answer = "Ивент завершён."
         else:
-            answer = "Активного ивента нет."
+            answer = "В этом чате активного ивента нет."
         target = "star"
     elif section == "timer" and action in ("up", "down"):
         cfg = get_star_battle_config()
@@ -801,16 +819,20 @@ async def process_message(message: dict):
     if chat.get("type") not in ("group", "supergroup"):
         return
     chat_username = (chat.get("username") or "").lower()
-    if GROUP_CHAT_USERNAME and chat_username != GROUP_CHAT_USERNAME:
+    if ALLOWED_GROUP_CHAT_USERNAMES and chat_username not in ALLOWED_GROUP_CHAT_USERNAMES:
         return
 
-    if not get_setting("group_chat_id"):
+    if chat_username == GROUP_CHAT_USERNAME and not get_setting("group_chat_id"):
         save_setting("group_chat_id", {"id": int(chat["id"])})
 
     user = message.get("from") or {}
     if not user or user.get("is_bot") or not user.get("id"):
         return
     text_value = message.get("text") or message.get("caption") or ""
+    # The secondary chat is event-only: no ordinary raffle commands or heartbeat replies.
+    if chat_username in EVENT_ONLY_CHAT_USERNAMES and int(message.get("paid_star_count") or 0) <= 0:
+        return
+
     # Public heartbeat/help reply: exact standalone "бот" only, not substrings.
     if text_value.strip().casefold() == "бот":
         await safe_tg("sendMessage", {
