@@ -39,6 +39,7 @@ if not 0 <= DEFAULT_WIN_CHANCE <= 1:
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 app = FastAPI(title="potrahyskibot")
+star_battle_wakeup = asyncio.Event()
 
 def db_connect():
     return psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
@@ -438,6 +439,7 @@ async def start_star_battle():
     with db_connect() as conn:
         conn.execute("UPDATE star_battle_events SET start_message_id=%s, timer_message_id=%s WHERE id=%s",
                      (start["message_id"], timer["message_id"], event_id))
+    star_battle_wakeup.set()
     return True, "STAR BATTLE запущен в группе!"
 
 
@@ -471,6 +473,7 @@ async def process_star_battle_message(message: dict, paid_stars: int):
     if expired_id:
         await finalize_star_battle(expired_id)
         return
+    star_battle_wakeup.set()
     with db_connect() as conn:
         leader = conn.execute("""
             SELECT username, first_name FROM star_battle_entries
@@ -520,6 +523,7 @@ async def finalize_star_battle(event_id: int, force: bool = False):
             ORDER BY created_at DESC, id DESC LIMIT %s
         """, (event_id, event["winners_count"])).fetchall()
 
+    star_battle_wakeup.set()
     if winners:
         lines = []
         for i, w in enumerate(winners, 1):
@@ -549,6 +553,18 @@ async def star_battle_timer_loop():
     while True:
         try:
             with db_connect() as conn:
+                next_deadline = conn.execute("""
+                    SELECT EXTRACT(EPOCH FROM (MIN(deadline_at) - NOW())) AS wait_seconds
+                    FROM star_battle_events WHERE status='active'
+                """).fetchone()["wait_seconds"]
+            delay = 60.0 if next_deadline is None else max(0.05, min(float(next_deadline), 60.0))
+            try:
+                await asyncio.wait_for(star_battle_wakeup.wait(), timeout=delay)
+                star_battle_wakeup.clear()
+                continue
+            except asyncio.TimeoutError:
+                pass
+            with db_connect() as conn:
                 rows = conn.execute("""
                     SELECT id FROM star_battle_events
                     WHERE status='active' AND deadline_at <= NOW()
@@ -558,7 +574,7 @@ async def star_battle_timer_loop():
                 await finalize_star_battle(int(row["id"]))
         except Exception:
             log.exception("STAR BATTLE timer loop failed")
-        await asyncio.sleep(1)
+            await asyncio.sleep(5)
 
 
 def render_panel_keyboard(section: str):
