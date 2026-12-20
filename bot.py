@@ -693,7 +693,7 @@ async def process_panel_callback(callback: dict):
     elif section == "star" and action == "prize_set":
         with db_connect() as conn:
             conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_prize', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_prize', created_at=NOW()", (chat_id,))
-        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "🎁 Пришли приз в формате:\\nНазвание NFT | ссылка на NFT\\n\\nНапример:\\nRare Gift | https://t.me/nft/Example\\n\\nЕсли ссылки нет — просто пришли название."})
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "🎁 Пришли приз в формате:\nНазвание NFT | ссылка на NFT\n\nНапример:\nRare Gift | https://t.me/nft/Example\n\nЕсли ссылки нет — просто пришли название."})
         answer = "Жду призы."
     elif section == "star" and action == "stop":
         with db_connect() as conn:
@@ -1055,7 +1055,7 @@ async def process_private_command(message: dict):
                 with db_connect() as conn:
                     conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
                 await safe_tg("sendMessage", {
-                    "chat_id": chat_id, "text": "👁 ПРЕДПРОСМОТР ОБЪЯВЛЕНИЯ\\n\\n" + final_text,
+                    "chat_id": chat_id, "text": final_text,
                     "entities": entities,
                     "reply_markup": {"inline_keyboard": [[
                         {"text": "🚀 Опубликовать в чате", "callback_data": "panel:announcement:publish"},
