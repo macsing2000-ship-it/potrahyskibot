@@ -21,6 +21,7 @@ import mirror_platform
 TENANT_SCHEMA = mirror_platform.tenant_schema
 TENANT_TOKEN = mirror_platform.tenant_token
 TENANT_OWNER_ID = mirror_platform.tenant_owner_id
+TENANT_SLUG = mirror_platform.tenant_slug
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("potrahyskibot")
@@ -1323,13 +1324,81 @@ async def process_private_command(message: dict):
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": reply})
 
 async def handle_update(update: dict):
+    if "pre_checkout_query" in update:
+        query = update["pre_checkout_query"]
+        user_id = int((query.get("from") or {}).get("id", 0))
+        valid = query.get("invoice_payload", "") == f"mirror_create:{user_id}"
+        await safe_tg("answerPreCheckoutQuery", {"pre_checkout_query_id": query["id"], "ok": valid,
+            "error_message": "Платёж не совпадает с аккаунтом." if not valid else None})
+        return
     if "callback_query" in update:
-        await process_callback(update["callback_query"])
+        callback = update["callback_query"]
+        data = callback.get("data", "")
+        actor_id = int((callback.get("from") or {}).get("id", 0))
+        if data == "mirror:buy" and TENANT_SCHEMA.get() is None:
+            link = await mirror_platform.create_invoice(BOT_TOKEN, actor_id)
+            await safe_tg("sendMessage", {"chat_id": actor_id,
+                "text": f"Оплата создания зеркала: {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
+                "reply_markup": {"inline_keyboard": [[{"text": f"Оплатить {mirror_platform.MIRROR_PRICE_STARS} ⭐", "url": link}]]}})
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            return
+        if data == "mirror:connect" and TENANT_SCHEMA.get():
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            await safe_tg("sendMessage", {"chat_id": actor_id,
+                "text": "Добавь своего бота в нужную группу, назначь администратором, затем отправь в этой группе команду /connect."})
+            return
+        await process_callback(callback)
         return
     message = update.get("message")
     if not message:
         return
+    user_id = int((message.get("from") or {}).get("id", 0))
+    text_value = (message.get("text") or "").strip()
+    if message.get("successful_payment") and TENANT_SCHEMA.get() is None:
+        payment = message["successful_payment"]
+        if payment.get("invoice_payload") != f"mirror_create:{user_id}":
+            return
+        with mirror_platform.db() as conn:
+            conn.execute("INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars) VALUES(%s,%s,%s,%s) ON CONFLICT(telegram_charge_id) DO NOTHING",
+                (user_id, payment["telegram_payment_charge_id"], payment.get("provider_payment_charge_id"),
+                 int(payment.get("total_amount", mirror_platform.MIRROR_PRICE_STARS))))
+        mirror_platform.set_state(user_id, "await_bot_token")
+        await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+            "text": "⭐ Оплата получена! Теперь пришли токен своего бота из @BotFather одним сообщением. Я проверю токен и подключу зеркало."})
+        return
+    if message.get("chat", {}).get("type") == "private" and TENANT_SCHEMA.get() is None:
+        state = mirror_platform.get_state(user_id)
+        if state and state["state"] == "await_bot_token":
+            try:
+                info, schema = await mirror_platform.register_bot(user_id, text_value)
+                mirror_platform.clear_state(user_id)
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": f"✅ Бот @{info.get('username')} подключён! Теперь добавь его в свою группу, назначь администратором и отправь там /connect."})
+            except Exception as exc:
+                log.exception("Mirror bot registration failed")
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\\nПроверь токен в @BotFather и пришли его ещё раз."})
+            return
+        if text_value.startswith("/start"):
+            await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                "text": f"🤖 Создай собственное зеркало бота за {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
+                "reply_markup": {"inline_keyboard": [[{"text": f"➕ Создать своего бота — {mirror_platform.MIRROR_PRICE_STARS} ⭐", "callback_data": "mirror:buy"}]]}})
+            return
+    if TENANT_SCHEMA.get() and message.get("chat", {}).get("type") in ("group", "supergroup"):
+        if text_value and text_value.split()[0].split("@")[0] == "/connect":
+            try:
+                await mirror_platform.link_chat(message["chat"], user_id, int(TENANT_SLUG.get()))
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "✅ Этот чат подключён к зеркалу! Управление доступно владельцу в личном чате с ботом."})
+            except Exception as exc:
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"], "text": str(exc)[:300]})
+            return
     if message.get("chat", {}).get("type") == "private":
+        if TENANT_SCHEMA.get() and text_value.startswith("/start"):
+            await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                "text": "Добро пожаловать в твоё зеркало! Подключи свою группу, чтобы начать работу.",
+                "reply_markup": {"inline_keyboard": [[{"text": "➕ Подключить свой чат", "callback_data": "mirror:connect"}]]}})
+            return
         await process_private_command(message)
     else:
         await process_message(message)
