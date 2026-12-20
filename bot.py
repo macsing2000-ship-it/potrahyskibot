@@ -399,7 +399,7 @@ async def start_star_battle():
         return False, "Не удалось проверить права бота в группе."
     member = await safe_tg("getChatMember", {"chat_id": chat_id, "user_id": bot_info["id"]})
     if not member or member.get("status") != "administrator" or not member.get("can_pin_messages"):
-        return False, "Для запуска STAR BATTLE сделай бота администратором @RollVSchat и выдай право закреплять сообщения."
+        return False, "Для запуска «Гонки» сделай бота администратором @RollVSchat и выдай право закреплять сообщения."
     try:
         with db_connect() as conn:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 735192848))", (str(chat_id),))
@@ -431,7 +431,7 @@ async def start_star_battle():
         conn.execute("UPDATE star_battle_events SET start_message_id=%s WHERE id=%s",
                      (start["message_id"], event_id))
     star_battle_wakeup.set()
-    return True, "STAR BATTLE запущен в группе!"
+    return True, "Гонка запущена в группе!"
 
 
 async def process_star_battle_message(message: dict, paid_stars: int):
@@ -500,10 +500,10 @@ async def finalize_star_battle(event_id: int, force: bool = False):
         for i, w in enumerate(winners, 1):
             label = f"@{w['username']}" if w.get("username") else (w.get("first_name") or "Участник")
             lines.append(f"{i}. {label} — ID {w['telegram_user_id']}")
-        result_text = ("🏆 STAR BATTLE ЗАВЕРШЁН!\n\n" + "\n".join(lines) +
+        result_text = ("🏁 ГОНКА ЗАВЕРШЕНА!\n\n" + "\n".join(lines) +
                        f"\n\n🎁 Приз: {event['prize_label']}.\nАдминистратор свяжется с победителями для выдачи NFT.")
     else:
-        result_text = "🏁 STAR BATTLE завершён. Платных сообщений не было — победителей нет."
+        result_text = "🏁 Гонка завершена. Платных сообщений не было — победителей нет."
     if winners and winners[0].get("status_message_id"):
         await safe_tg("editMessageText", {"chat_id": event["chat_id"], "message_id": winners[0]["status_message_id"], "text": "🏆 Ты победил! Таймер истёк — первое место твоё!"})
     result = await safe_tg("sendMessage", {"chat_id": event["chat_id"], "text": result_text})
@@ -513,7 +513,7 @@ async def finalize_star_battle(event_id: int, force: bool = False):
             conn.execute("UPDATE star_battle_events SET finish_message_id=%s WHERE id=%s", (result["message_id"], event_id))
     if event.get("timer_message_id"):
         await safe_tg("editMessageText", {"chat_id": event["chat_id"],
-            "message_id": event["timer_message_id"], "text": "🏁 STAR BATTLE завершён. Итог закреплён в чате."})
+            "message_id": event["timer_message_id"], "text": "🏁 Гонка завершена. Итог закреплён в чате."})
     if winners:
         await send_admins("🏆 STAR BATTLE: нужно вручную выдать NFT победителям.\n" + "\n".join(
             f"{i}. ID {w['telegram_user_id']} — @{w['username']}" if w.get("username")
@@ -633,7 +633,7 @@ async def render_admin_panel(chat_id: int, section: str = "main", message_id=Non
         texts["stats"] = (f"📊 СТАТИСТИКА\nЗаявок на Мишку: {total}\nОжидают: {counts.get('pending', 0)}\n"
                           f"Одобрены: {counts.get('approved', 0)}\nВыданы: {counts.get('issued', 0)}\n"
                           f"Отклонены: {counts.get('rejected', 0)}\nПобед сегодня: {today}\n"
-                          f"Завершённых STAR BATTLE: {events}")
+                          f"Завершённых гонок: {events}")
     payload = {"chat_id": chat_id, "text": texts.get(section, texts["main"]),
                "reply_markup": render_panel_keyboard(section)}
     if message_id:
@@ -715,7 +715,7 @@ async def process_panel_callback(callback: dict):
                 ON CONFLICT (admin_id) DO UPDATE SET action='set_win_message', created_at=NOW()
             """, (chat_id,))
         await safe_tg("sendMessage", {"chat_id": chat_id,
-            "text": "✍️ Отправь следующим сообщением новый текст победы. Форматирование и Premium Emoji сохраняются. Для ника победителя используй @username. Отмена: /cancel."})
+            "text": "✍️ Отправь следующим сообщением новый текст победы. Форматирование и Premium Emoji сохраняются. Для ника победителя используй @username."})
         answer = "Жду новый текст победы."
     elif section == "settings" and action == "wintext_preview":
         custom = get_custom_win_message()
@@ -736,7 +736,7 @@ async def process_panel_callback(callback: dict):
                 ON CONFLICT (admin_id) DO UPDATE SET action='set_ad_message', created_at=NOW()
             """, (chat_id,))
         await safe_tg("sendMessage", {"chat_id": chat_id,
-            "text": "📢 Отправь следующим сообщением рекламный текст. Форматирование сохранится. Кнопка покупки добавится автоматически. Отмена: /cancel."})
+            "text": "📢 Отправь следующим сообщением рекламный текст. Форматирование сохранится. Кнопка покупки добавится автоматически."})
         answer = "Жду рекламный текст."
     elif section == "settings" and action == "ad_preview":
         ad = get_setting("ad_message")
@@ -761,7 +761,7 @@ async def process_panel_callback(callback: dict):
                 ON CONFLICT (admin_id) DO UPDATE SET action='set_issued_id', created_at=NOW()
             """, (chat_id,))
         await safe_tg("sendMessage", {"chat_id": chat_id,
-            "text": "🎁 Пришли номер одобренной заявки, подарок по которой уже выдан. Отмена: /cancel."})
+            "text": "🎁 Пришли номер одобренной заявки, подарок по которой уже выдан."})
         answer = "Жду номер заявки."
     await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": answer,
         "show_alert": section == "star" and action == "start" and answer != "STAR BATTLE запущен в группе!"})
@@ -1090,13 +1090,7 @@ async def process_private_command(message: dict):
 
     command = text_value.split()[0].split("@")[0] if text_value else ""
     if command == "/start":
-        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Привет! Я бот розыгрыша Мишки в чате @RollVSchat.\n\n"
-            "Команды администратора:\n/panel — открыть inline-панель\n/stats — статистика\n/settext — задать текст победы\n"
-            "/preview — посмотреть сообщение\n/resettext — вернуть стандартный текст\n"
-            "/limit — текущий дневной лимит и сколько побед сегодня\n/setlimit ЧИСЛО — изменить лимит побед в день\n"
-            "/setad — задать рекламный текст\n/previewad — предпросмотр рекламы\n/resetad — удалить рекламный текст\n"
-            "/issued НОМЕР — отметить подарок выданным\n"
-            "/chance — текущий шанс выпадения\n/setchance ПРОЦЕНТ — изменить шанс (например, /setchance 5)"})
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Привет! Я бот розыгрыша Мишки в чате @RollVSchat.\n\nОткрой /panel — все настройки и действия доступны через инлайн-кнопки."})
     elif command == "/panel":
         await render_admin_panel(chat_id)
     elif command == "/stats":
