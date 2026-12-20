@@ -92,9 +92,10 @@ def init_db():
                 winners_count INTEGER NOT NULL, prize_label TEXT NOT NULL DEFAULT 'NFT',
                 deadline_at TIMESTAMPTZ NOT NULL, start_message_id BIGINT,
                 timer_message_id BIGINT, finish_message_id BIGINT,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), ended_at TIMESTAMPTZ
+                event_text TEXT NOT NULL DEFAULT '', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), ended_at TIMESTAMPTZ
             )
         """)
+        conn.execute("ALTER TABLE star_battle_events ADD COLUMN IF NOT EXISTS event_text TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_active_star_battle_per_chat ON star_battle_events(chat_id) WHERE status='active'")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS star_battle_entries (
@@ -383,7 +384,7 @@ async def pin_chat_message(chat_id: int, message_id: int):
     })
 
 
-async def start_star_battle():
+async def start_star_battle(event_text: str):
     chat_id = get_group_chat_id()
     if not chat_id:
         return False, "Сначала бот должен получить сообщение из @RollVSchat."
@@ -404,23 +405,15 @@ async def start_star_battle():
             if active:
                 return False, "Ивент уже запущен."
             row = conn.execute("""
-                INSERT INTO star_battle_events(chat_id, timer_seconds, winners_count, prize_label, deadline_at)
-                VALUES (%s, %s, %s, %s, NOW() + (%s * INTERVAL '1 second')) RETURNING id
-            """, (chat_id, cfg["timer_seconds"], cfg["winners_count"], cfg["prize_label"], cfg["timer_seconds"])).fetchone()
+                INSERT INTO star_battle_events(chat_id, timer_seconds, winners_count, prize_label, event_text, deadline_at)
+                VALUES (%s, %s, %s, %s, %s, NOW() + (%s * INTERVAL '1 second')) RETURNING id
+            """, (chat_id, cfg["timer_seconds"], cfg["winners_count"], cfg["prize_label"], event_text, cfg["timer_seconds"])).fetchone()
             event_id = int(row["id"])
     except Exception:
         log.exception("Could not create STAR BATTLE event")
         return False, "Не удалось создать ивент. Проверь подключение к базе."
 
-    prize_items = [item.strip() for item in cfg["prize_label"].split("\n") if item.strip()][:2]
-    prize_text = "\n".join(f"{i}. {item}" for i, item in enumerate(prize_items, 1))
-    minutes, seconds = divmod(cfg["timer_seconds"], 60)
-    start = await safe_tg("sendMessage", {"chat_id": chat_id, "text":
-        "⭐ PREMIUM EMOJI BATTLE НАЧАЛСЯ!\n\n"
-        "⭐ 1 платное сообщение в чате = сумма звёзд в сообщении.\n"
-        f"🎯 Цель: продержаться {minutes} мин {seconds} сек без перебива.\n\n"
-        "🎁 Призы (1–2 место):\n" + (prize_text or "1. Главный приз\n2. Дополнительный приз") +
-        "\n\nПобедитель — лидер, после которого истечёт таймер. Следующие места получают предыдущие лидеры."})
+    start = await safe_tg("sendMessage", {"chat_id": chat_id, "text": event_text})
     if not start:
         with db_connect() as conn:
             conn.execute("UPDATE star_battle_events SET status='cancelled', ended_at=NOW() WHERE id=%s", (event_id,))
