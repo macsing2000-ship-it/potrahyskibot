@@ -881,7 +881,7 @@ async def process_message(message: dict):
         return
     text_value = message.get("text") or message.get("caption") or ""
     # The secondary chat is event-only: no ordinary raffle commands or heartbeat replies.
-    if chat_username in EVENT_ONLY_CHAT_USERNAMES and int(message.get("paid_star_count") or 0) <= 0:
+    if not TENANT_SCHEMA.get() and chat_username in EVENT_ONLY_CHAT_USERNAMES and int(message.get("paid_star_count") or 0) <= 0:
         return
 
     # Public heartbeat/help reply: exact standalone "бот" only, not substrings.
