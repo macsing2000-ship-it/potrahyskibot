@@ -1022,6 +1022,32 @@ async def process_private_command(message: dict):
             else:
                 await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Текст не может быть пустым. Пришли объявление ещё раз."})
             return
+        if action in ("set_chance", "set_limit"):
+            try:
+                value = float(content.strip().replace(",", ".")) if action == "set_chance" else int(content.strip())
+            except (ValueError, TypeError):
+                value = -1
+            valid = (0.01 <= value <= 100) if action == "set_chance" else (1 <= value <= 1000)
+            if valid:
+                save_setting("win_chance" if action == "set_chance" else "daily_win_limit",
+                             {"percent": value} if action == "set_chance" else {"limit": value})
+                with db_connect() as conn:
+                    conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
+                await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✅ Настройка сохранена."})
+                await render_admin_panel(chat_id, "raffle")
+            else:
+                await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Некорректное значение. Проверь диапазон и отправь ещё раз."})
+            return
+        if action == "set_prize":
+            if content.strip():
+                save_setting("star_battle_prize", {"label": content.strip()[:160]})
+                with db_connect() as conn:
+                    conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
+                await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✅ Призы сохранены."})
+                await render_admin_panel(chat_id, "star")
+            else:
+                await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Название приза не может быть пустым."})
+            return
         if action == "set_issued_id":
             if content.strip().isdigit():
                 win_id = int(content.strip())
