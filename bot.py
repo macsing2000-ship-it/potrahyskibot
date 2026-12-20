@@ -565,6 +565,7 @@ def render_panel_keyboard(section: str):
             [{"text": "▶️ Создать ивент", "callback_data": "panel:star:start"},
              {"text": "⏹ Завершить", "callback_data": "panel:star:stop"}],
             [{"text": "✍️ Изменить текст объявления", "callback_data": "panel:star:text_set"}],
+            [{"text": "📣 Создать объявление", "callback_data": "panel:star:announcement_set"}],
             [{"text": "🏆 Победителей −1", "callback_data": "panel:winners:down"},
              {"text": "🏆 Победителей +1", "callback_data": "panel:winners:up"}],
             [{"text": "⏱ Таймер −15 сек", "callback_data": "panel:timer:down"},
@@ -665,6 +666,30 @@ async def process_panel_callback(callback: dict):
             conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_event_text', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_event_text', created_at=NOW()", (chat_id,))
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✍️ Пришли новый текст объявления «Гонки». Он сохранится для следующих ивентов.", "reply_markup": {"inline_keyboard": [[{"text": "Отмена", "callback_data": "panel:cancel"}]]}})
         answer = "Жду новый текст."
+    elif section == "star" and action == "announcement_set":
+        with db_connect() as conn:
+            conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_announcement_text', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_announcement_text', created_at=NOW()", (chat_id,))
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✍️ Пришли свой текст объявления. Бот добавит к нему сохранённый приз и отправит готовый вариант на проверку. В группу ничего не уйдёт, пока ты не нажмёшь «Опубликовать в чате».", "reply_markup": {"inline_keyboard": [[{"text": "Отмена", "callback_data": "panel:cancel"}]]}})
+        answer = "Жду текст объявления."
+    elif section == "announcement" and action == "publish":
+        draft = get_setting("star_battle_announcement_draft")
+        if not draft or not (draft.get("text") or "").strip():
+            answer = "Черновик не найден или уже опубликован."
+        else:
+            payload = {"chat_id": get_group_chat_id(), "text": draft["text"]}
+            if draft.get("entities"):
+                payload["entities"] = draft["entities"]
+            sent = await safe_tg("sendMessage", payload)
+            if sent:
+                with db_connect() as conn:
+                    conn.execute("DELETE FROM bot_settings WHERE key='star_battle_announcement_draft'")
+                answer = "✅ Объявление опубликовано в чате."
+            else:
+                answer = "Не удалось опубликовать. Проверь права бота."
+    elif section == "announcement" and action == "cancel":
+        with db_connect() as conn:
+            conn.execute("DELETE FROM bot_settings WHERE key='star_battle_announcement_draft'")
+        answer = "Черновик отменён."
     elif section == "star" and action == "prize_set":
         with db_connect() as conn:
             conn.execute("INSERT INTO admin_sessions(admin_id, action, created_at) VALUES (%s, 'set_prize', NOW()) ON CONFLICT (admin_id) DO UPDATE SET action='set_prize', created_at=NOW()", (chat_id,))
@@ -1014,10 +1039,32 @@ async def process_private_command(message: dict):
         session = conn.execute(
             "SELECT action FROM admin_sessions WHERE admin_id=%s", (admin_id,)
         ).fetchone()
-    if session and session["action"] in ("set_win_message", "set_ad_message", "set_issued_id", "set_event_text", "set_chance", "set_limit", "set_prize") and not text_value.startswith("/"):
+    if session and session["action"] in ("set_win_message", "set_ad_message", "set_issued_id", "set_event_text", "set_chance", "set_limit", "set_prize", "set_announcement_text") and not text_value.startswith("/"):
         action = session["action"]
         content = message.get("text") or message.get("caption") or ""
         entities = message.get("entities") or message.get("caption_entities") or []
+        if action == "set_announcement_text":
+            if content.strip():
+                prize = get_setting("star_battle_prize") or {}
+                prize_label = str(prize.get("label") or "NFT")
+                prize_link = str(prize.get("link") or "")
+                final_text = content.strip() + f"\n\n🎁 Приз: {prize_label}"
+                if prize_link:
+                    final_text += f"\n{prize_link}"
+                save_setting("star_battle_announcement_draft", {"text": final_text, "entities": entities})
+                with db_connect() as conn:
+                    conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
+                await safe_tg("sendMessage", {
+                    "chat_id": chat_id, "text": "👁 Предпросмотр объявления. Проверь текст и приз:",
+                    "reply_markup": {"inline_keyboard": [[
+                        {"text": "🚀 Опубликовать в чате", "callback_data": "panel:announcement:publish"},
+                        {"text": "✖️ Отменить", "callback_data": "panel:announcement:cancel"}
+                    ]]}
+                })
+                await safe_tg("sendMessage", {"chat_id": chat_id, "text": final_text, "entities": entities})
+            else:
+                await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Текст не может быть пустым. Пришли объявление ещё раз."})
+            return
         if action == "set_event_text":
             if content.strip():
                 save_setting("star_battle_event_text", {"text": content, "entities": entities})
@@ -1046,7 +1093,18 @@ async def process_private_command(message: dict):
             return
         if action == "set_prize":
             if content.strip():
-                save_setting("star_battle_prize", {"label": content.strip()[:160]})
+                raw_prize = content.strip()[:500]
+                if "|" in raw_prize:
+                    prize_label, prize_link = [part.strip() for part in raw_prize.split("|", 1)]
+                else:
+                    parts = raw_prize.rsplit(None, 1)
+                    if len(parts) == 2 and parts[1].startswith(("https://", "http://")):
+                        prize_label, prize_link = parts[0], parts[1]
+                    else:
+                        prize_label, prize_link = raw_prize, ""
+                if prize_link and not prize_link.startswith(("https://", "http://")):
+                    prize_link = ""
+                save_setting("star_battle_prize", {"label": (prize_label or "NFT")[:160], "link": prize_link[:500]})
                 with db_connect() as conn:
                     conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
                 await safe_tg("sendMessage", {"chat_id": chat_id, "text": "✅ Призы сохранены."})
