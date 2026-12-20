@@ -122,8 +122,13 @@ async def register_bot(owner_id: int, token: str):
     return info, schema
 
 def find_bot(bot_id: int):
-    with db() as c:
-        return c.execute("SELECT * FROM mirror_bots WHERE bot_id=%s AND status='active'", (bot_id,)).fetchone()
+    # Registry always lives in public schema, even when called from a tenant webhook.
+    previous = tenant_schema.set(None)
+    try:
+        with db() as c:
+            return c.execute("SELECT * FROM mirror_bots WHERE bot_id=%s AND status='active'", (bot_id,)).fetchone()
+    finally:
+        tenant_schema.reset(previous)
 
 def bot_from_slug(slug: str):
     if not slug.isdigit(): return None
