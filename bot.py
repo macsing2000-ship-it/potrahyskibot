@@ -103,9 +103,11 @@ def init_db():
                 event_id BIGINT NOT NULL REFERENCES star_battle_events(id) ON DELETE CASCADE,
                 telegram_user_id BIGINT NOT NULL, username TEXT, first_name TEXT,
                 message_id BIGINT NOT NULL, paid_star_count INTEGER NOT NULL,
+                status_message_id BIGINT,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), UNIQUE(event_id, message_id)
             )
         """)
+        conn.execute("ALTER TABLE star_battle_entries ADD COLUMN IF NOT EXISTS status_message_id BIGINT")
         conn.execute("CREATE INDEX IF NOT EXISTS star_battle_entries_rank_idx ON star_battle_entries(event_id, created_at DESC, id DESC)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS raffle_activity (
@@ -439,68 +441,39 @@ async def start_star_battle():
 
 
 async def process_star_battle_message(message: dict, paid_stars: int):
-    chat, user = message.get("chat") or {}, message.get("from") or {}
-    chat_id = int(chat["id"])
+    chat, user = message.get('chat') or {}, message.get('from') or {}
+    chat_id = int(chat['id'])
     expired_id = None
-    previous_leader = None
+    previous_status_message_id = None
+    previous_user_id = None
     with db_connect() as conn:
-        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 735192848))", (str(chat_id),))
-        event = conn.execute("""
-            SELECT * FROM star_battle_events
-            WHERE chat_id=%s AND status='active' ORDER BY id DESC LIMIT 1 FOR UPDATE
-        """, (chat_id,)).fetchone()
+        conn.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 735192848))', (str(chat_id),))
+        event = conn.execute('SELECT * FROM star_battle_events WHERE chat_id=%s AND status=\'active\' ORDER BY id DESC LIMIT 1 FOR UPDATE', (chat_id,)).fetchone()
         if not event:
             return
-        expired = conn.execute("SELECT deadline_at <= NOW() AS v FROM star_battle_events WHERE id=%s",
-                               (event["id"],)).fetchone()["v"]
+        expired = conn.execute('SELECT deadline_at <= NOW() AS v FROM star_battle_events WHERE id=%s', (event['id'],)).fetchone()['v']
         if expired:
-            expired_id = int(event["id"])
+            expired_id = int(event['id'])
         else:
-            previous_leader = conn.execute("""
-                SELECT telegram_user_id FROM star_battle_entries
-                WHERE event_id=%s ORDER BY created_at DESC, id DESC LIMIT 1
-            """, (event["id"],)).fetchone()
-            inserted = conn.execute("""
-                INSERT INTO star_battle_entries(event_id, telegram_user_id, username, first_name, message_id, paid_star_count)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT (event_id, message_id) DO NOTHING RETURNING id
-            """, (event["id"], user["id"], user.get("username"), user.get("first_name"),
-                  message["message_id"], paid_stars)).fetchone()
+            previous = conn.execute('SELECT telegram_user_id, status_message_id FROM star_battle_entries WHERE event_id=%s ORDER BY created_at DESC, id DESC LIMIT 1', (event['id'],)).fetchone()
+            if previous:
+                previous_user_id = int(previous['telegram_user_id'])
+                previous_status_message_id = previous['status_message_id']
+            inserted = conn.execute('INSERT INTO star_battle_entries(event_id, telegram_user_id, username, first_name, message_id, paid_star_count) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (event_id, message_id) DO NOTHING RETURNING id', (event['id'], user['id'], user.get('username'), user.get('first_name'), message['message_id'], paid_stars)).fetchone()
             if not inserted:
                 return
-            conn.execute("UPDATE star_battle_events SET deadline_at=NOW() + (timer_seconds * INTERVAL '1 second') WHERE id=%s",
-                         (event["id"],))
+            conn.execute('UPDATE star_battle_events SET deadline_at=NOW() + (timer_seconds * INTERVAL \'1 second\') WHERE id=%s', (event['id'],))
     if expired_id:
         await finalize_star_battle(expired_id)
         return
+    if previous_status_message_id and previous_user_id != int(user['id']):
+        await safe_tg('editMessageText', {'chat_id': chat_id, 'message_id': previous_status_message_id, 'text': '❌ Ты потерял лидерство. Тебя перебили!'})
+    seconds = get_star_battle_config()['timer_seconds']
+    status = await safe_tg('sendMessage', {'chat_id': chat_id, 'reply_parameters': {'message_id': message['message_id']}, 'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'})
+    if status:
+        with db_connect() as conn:
+            conn.execute('UPDATE star_battle_entries SET status_message_id=%s WHERE event_id=%s AND message_id=%s', (status['message_id'], event['id'], message['message_id']))
     star_battle_wakeup.set()
-    with db_connect() as conn:
-        leader = conn.execute("""
-            SELECT username, first_name FROM star_battle_entries
-            WHERE event_id=%s ORDER BY created_at DESC, id DESC LIMIT 1
-        """, (event["id"],)).fetchone()
-        state = conn.execute("SELECT timer_message_id, timer_seconds FROM star_battle_events WHERE id=%s",
-                             (event["id"],)).fetchone()
-    name = f"@{leader['username']}" if leader and leader.get("username") else (leader.get("first_name") or "Участник")
-    if not previous_leader:
-        lead_notice = "Первое платное сообщение — новый лидер!"
-    elif int(previous_leader["telegram_user_id"]) != int(user["id"]):
-        lead_notice = "⚡ Предыдущего лидера перебили!"
-    else:
-        lead_notice = "Текущий лидер укрепил позицию и перезапустил таймер."
-    timer_text = (f"⚡ Лидер: {name}\n{lead_notice}\n💫 Оплачено за сообщение: {paid_stars} ⭐\n"
-                  f"⏱ Таймер перезапущен: {state['timer_seconds']} сек.\n"
-                  "Следующее платное сообщение может перехватить лидерство!")
-    if state["timer_message_id"]:
-        await safe_tg("editMessageText", {
-            "chat_id": chat_id, "message_id": state["timer_message_id"], "text": timer_text
-        })
-    else:
-        timer = await safe_tg("sendMessage", {"chat_id": chat_id, "text": timer_text})
-        if timer:
-            with db_connect() as conn:
-                conn.execute("UPDATE star_battle_events SET timer_message_id=%s WHERE id=%s",
-                             (timer["message_id"], event["id"]))
 
 
 async def finalize_star_battle(event_id: int, force: bool = False):
@@ -519,7 +492,7 @@ async def finalize_star_battle(event_id: int, force: bool = False):
                 return False
         conn.execute("UPDATE star_battle_events SET status='finished', ended_at=NOW() WHERE id=%s", (event_id,))
         entries = conn.execute("""
-            SELECT telegram_user_id, username, first_name, created_at, id
+            SELECT telegram_user_id, username, first_name, created_at, id, status_message_id
             FROM star_battle_entries
             WHERE event_id=%s
             ORDER BY created_at DESC, id DESC
@@ -536,6 +509,8 @@ async def finalize_star_battle(event_id: int, force: bool = False):
                        f"\n\n🎁 Приз: {event['prize_label']}.\nАдминистратор свяжется с победителями для выдачи NFT.")
     else:
         result_text = "🏁 STAR BATTLE завершён. Платных сообщений не было — победителей нет."
+    if winners and winners[0].get("status_message_id"):
+        await safe_tg("editMessageText", {"chat_id": event["chat_id"], "message_id": winners[0]["status_message_id"], "text": "🏆 Ты победил! Таймер истёк — первое место твоё!"})
     result = await safe_tg("sendMessage", {"chat_id": event["chat_id"], "text": result_text})
     if result:
         await pin_chat_message(int(event["chat_id"]), int(result["message_id"]))
@@ -556,28 +531,31 @@ async def star_battle_timer_loop():
     while True:
         try:
             with db_connect() as conn:
-                next_deadline = conn.execute("""
-                    SELECT EXTRACT(EPOCH FROM (MIN(deadline_at) - NOW())) AS wait_seconds
-                    FROM star_battle_events WHERE status='active'
-                """).fetchone()["wait_seconds"]
-            delay = 60.0 if next_deadline is None else max(0.05, min(float(next_deadline), 60.0))
+                rows = conn.execute('''
+                    SELECT e.id, e.chat_id,
+                           GREATEST(0, CEIL(EXTRACT(EPOCH FROM (e.deadline_at - NOW()))))::INTEGER AS remaining,
+                           leader.status_message_id
+                    FROM star_battle_events e
+                    LEFT JOIN LATERAL (
+                        SELECT status_message_id FROM star_battle_entries
+                        WHERE event_id=e.id ORDER BY created_at DESC, id DESC LIMIT 1
+                    ) leader ON TRUE
+                    WHERE e.status='active' ORDER BY e.deadline_at LIMIT 20
+                ''').fetchall()
+            for row in rows:
+                seconds = int(row['remaining'])
+                if seconds <= 0:
+                    await finalize_star_battle(int(row['id']))
+                elif row['status_message_id']:
+                    await safe_tg('editMessageText', {'chat_id': row['chat_id'], 'message_id': row['status_message_id'], 'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'})
             try:
-                await asyncio.wait_for(star_battle_wakeup.wait(), timeout=delay)
+                await asyncio.wait_for(star_battle_wakeup.wait(), timeout=1.0)
                 star_battle_wakeup.clear()
-                continue
             except asyncio.TimeoutError:
                 pass
-            with db_connect() as conn:
-                rows = conn.execute("""
-                    SELECT id FROM star_battle_events
-                    WHERE status='active' AND deadline_at <= NOW()
-                    ORDER BY deadline_at LIMIT 20
-                """).fetchall()
-            for row in rows:
-                await finalize_star_battle(int(row["id"]))
         except Exception:
-            log.exception("STAR BATTLE timer loop failed")
-            await asyncio.sleep(5)
+            log.exception('STAR BATTLE timer loop failed')
+            await asyncio.sleep(2)
 
 
 def render_panel_keyboard(section: str):
