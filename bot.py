@@ -329,7 +329,7 @@ def get_star_battle_config():
     except (TypeError, ValueError, AttributeError):
         count = 1
     return {
-        "timer_seconds": min(3600, max(15, seconds)),
+        "timer_seconds": min(840, max(15, seconds)),
         "winners_count": min(10, max(1, count)),
         "prize_label": str((prize.get("label") if prize else "NFT") or "NFT")[:80]
     }
@@ -660,7 +660,7 @@ async def process_panel_callback(callback: dict):
         target = "star"
     elif section == "timer" and action in ("up", "down"):
         cfg = get_star_battle_config()
-        seconds = min(3600, max(15, cfg["timer_seconds"] + (15 if action == "up" else -15)))
+        seconds = min(840, max(15, cfg["timer_seconds"] + (15 if action == "up" else -15)))
         save_setting("star_battle_timer", {"seconds": seconds})
         answer, target = f"Таймер: {seconds} сек.", "timer"
     elif section == "winners" and action in ("up", "down"):
