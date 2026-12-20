@@ -1403,6 +1403,14 @@ async def handle_update(update: dict):
     else:
         await process_message(message)
 
+async def run_mirror_timer(row):
+    tokens = mirror_platform.tenant_context(row)
+    try:
+        await star_battle_timer_loop()
+    finally:
+        mirror_platform.reset_context(tokens)
+
+
 @app.on_event("startup")
 async def startup():
     init_db()
@@ -1416,6 +1424,8 @@ async def startup():
         "drop_pending_updates": False
     })
     asyncio.create_task(star_battle_timer_loop())
+    for mirror_row in mirror_platform.list_active_bots():
+        asyncio.create_task(run_mirror_timer(mirror_row))
 
     # Show the admin command menu in each configured administrator's private chat.
     admin_commands = [
@@ -1468,3 +1478,35 @@ async def telegram_webhook(request: Request):
             raise HTTPException(status_code=500, detail="Update processing failed")
 
     return JSONResponse({"ok": True})
+
+@app.post("/telegram/mirror/{bot_id}")
+async def mirror_telegram_webhook(bot_id: str, request: Request):
+    row = mirror_platform.bot_from_slug(bot_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Unknown mirror bot")
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(supplied, row["webhook_secret"]):
+        raise HTTPException(status_code=403, detail="Invalid webhook secret")
+    tokens = mirror_platform.tenant_context(row)
+    try:
+        update = await request.json()
+        update_id = update.get("update_id")
+        if update_id is None:
+            return JSONResponse({"ok": True})
+        with db_connect() as conn:
+            inserted = conn.execute(
+                "INSERT INTO processed_updates(update_id) VALUES (%s) ON CONFLICT DO NOTHING RETURNING update_id",
+                (update_id,)
+            ).fetchone()
+        if inserted:
+            try:
+                await handle_update(update)
+            except Exception:
+                with db_connect() as conn:
+                    conn.execute("DELETE FROM processed_updates WHERE update_id=%s", (update_id,))
+                log.exception("Mirror update processing failed: bot=%s update=%s", bot_id, update_id)
+                raise HTTPException(status_code=500, detail="Mirror update processing failed")
+        return JSONResponse({"ok": True})
+    finally:
+        mirror_platform.reset_context(tokens)
+
