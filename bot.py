@@ -4,6 +4,7 @@ import json
 import hmac
 import random
 import logging
+from contextvars import ContextVar
 from pathlib import Path
 from contextlib import contextmanager
 from typing import Any
@@ -15,6 +16,12 @@ from psycopg.types.json import Jsonb
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 from star_battle_logic import rank_unique_entries
+import mirror_platform
+
+TENANT_SCHEMA = mirror_platform.tenant_schema
+TENANT_TOKEN = mirror_platform.tenant_token
+TENANT_OWNER_ID = mirror_platform.tenant_owner_id
+TENANT_SLUG = mirror_platform.tenant_slug
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("potrahyskibot")
@@ -45,7 +52,14 @@ app = FastAPI(title="potrahyskibot")
 star_battle_wakeup = asyncio.Event()
 
 def db_connect():
-    return psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
+    conn = psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
+    schema = TENANT_SCHEMA.get()
+    if schema:
+        if not schema.startswith('tenant_') or not schema[7:].isalnum():
+            conn.close()
+            raise RuntimeError('Invalid tenant schema')
+        conn.execute('SET search_path TO ' + chr(34) + schema + chr(34))
+    return conn
 
 def init_db():
     with db_connect() as conn:
@@ -124,8 +138,9 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS raffle_activity_user_time_idx ON raffle_activity(chat_id, telegram_user_id, created_at DESC)")
 
 async def tg(method: str, payload: dict[str, Any]):
+    api = 'https://api.telegram.org/bot' + TENANT_TOKEN.get() if TENANT_TOKEN.get() else API
     async with httpx.AsyncClient(timeout=20) as client:
-        response = await client.post(f"{API}/{method}", json=payload)
+        response = await client.post(f"{api}/{method}", json=payload)
         response.raise_for_status()
         data = response.json()
         if not data.get("ok"):
@@ -140,10 +155,13 @@ async def safe_tg(method: str, payload: dict[str, Any]):
         return None
 
 def is_admin(user_id: int) -> bool:
-    return user_id in ADMIN_IDS
+    owner_id = TENANT_OWNER_ID.get()
+    return user_id == owner_id if owner_id is not None else user_id in ADMIN_IDS
 
 async def send_admins(text: str, keyboard=None):
-    for admin_id in ADMIN_IDS:
+    tenant_owner = TENANT_OWNER_ID.get()
+    recipients = [tenant_owner] if tenant_owner is not None else list(ADMIN_IDS)
+    for admin_id in recipients:
         payload = {"chat_id": admin_id, "text": text}
         if keyboard:
             payload["reply_markup"] = keyboard
@@ -168,9 +186,10 @@ async def send_bear_photo(chat_id: int, caption: str = "", caption_entities=None
 
     try:
         async with httpx.AsyncClient(timeout=30) as client:
+            photo_api = "https://api.telegram.org/bot" + TENANT_TOKEN.get() if TENANT_TOKEN.get() else API
             with BEAR_IMAGE.open("rb") as image_file:
                 response = await client.post(
-                    f"{API}/sendPhoto",
+                    f"{photo_api}/sendPhoto",
                     data=data,
                     files={"photo": ("bear.png", image_file, "image/png")},
                 )
@@ -846,10 +865,15 @@ async def process_message(message: dict):
     if chat.get("type") not in ("group", "supergroup"):
         return
     chat_username = (chat.get("username") or "").lower()
-    if ALLOWED_GROUP_CHAT_USERNAMES and chat_username not in ALLOWED_GROUP_CHAT_USERNAMES:
+    if TENANT_SCHEMA.get():
+        with db_connect() as conn:
+            linked = conn.execute('SELECT chat_id FROM tenant_chat WHERE chat_id=%s', (int(chat['id']),)).fetchone()
+        if not linked:
+            return
+    elif ALLOWED_GROUP_CHAT_USERNAMES and chat_username not in ALLOWED_GROUP_CHAT_USERNAMES:
         return
 
-    if chat_username == GROUP_CHAT_USERNAME and not get_setting("group_chat_id"):
+    if not TENANT_SCHEMA.get() and chat_username == GROUP_CHAT_USERNAME and not get_setting("group_chat_id"):
         save_setting("group_chat_id", {"id": int(chat["id"])})
 
     user = message.get("from") or {}
@@ -857,7 +881,7 @@ async def process_message(message: dict):
         return
     text_value = message.get("text") or message.get("caption") or ""
     # The secondary chat is event-only: no ordinary raffle commands or heartbeat replies.
-    if chat_username in EVENT_ONLY_CHAT_USERNAMES and int(message.get("paid_star_count") or 0) <= 0:
+    if not TENANT_SCHEMA.get() and chat_username in EVENT_ONLY_CHAT_USERNAMES and int(message.get("paid_star_count") or 0) <= 0:
         return
 
     # Public heartbeat/help reply: exact standalone "бот" only, not substrings.
@@ -955,7 +979,8 @@ async def process_message(message: dict):
         f"Сообщение: {message['message_id']}\n"
         "Статус: ожидает решения"
     )
-    for admin_id in ADMIN_IDS:
+    recipients = [TENANT_OWNER_ID.get()] if TENANT_OWNER_ID.get() is not None else list(ADMIN_IDS)
+    for admin_id in recipients:
         await send_bear_photo(admin_id, admin_caption, keyboard=keyboard)
 
 async def show_stats(chat_id: int):
@@ -1301,29 +1326,116 @@ async def process_private_command(message: dict):
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": reply})
 
 async def handle_update(update: dict):
+    if "pre_checkout_query" in update:
+        query = update["pre_checkout_query"]
+        user_id = int((query.get("from") or {}).get("id", 0))
+        valid = query.get("invoice_payload", "") == f"mirror_create:{user_id}"
+        await safe_tg("answerPreCheckoutQuery", {"pre_checkout_query_id": query["id"], "ok": valid,
+            "error_message": "Платёж не совпадает с аккаунтом." if not valid else None})
+        return
     if "callback_query" in update:
-        await process_callback(update["callback_query"])
+        callback = update["callback_query"]
+        data = callback.get("data", "")
+        actor_id = int((callback.get("from") or {}).get("id", 0))
+        if data == "mirror:buy" and TENANT_SCHEMA.get() is None:
+            if not mirror_platform.encryption_ready():
+                await safe_tg("sendMessage", {"chat_id": actor_id,
+                    "text": "Создание зеркал пока не включено: администратору нужно добавить MIRROR_TOKEN_ENCRYPTION_KEY в Render. Оплату пока не принимаю."})
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Настройка сервера ещё не завершена."})
+                return
+            link = await mirror_platform.create_invoice(BOT_TOKEN, actor_id)
+            await safe_tg("sendMessage", {"chat_id": actor_id,
+                "text": f"Оплата создания зеркала: {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
+                "reply_markup": {"inline_keyboard": [[{"text": f"Оплатить {mirror_platform.MIRROR_PRICE_STARS} ⭐", "url": link}]]}})
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            return
+        if data == "mirror:connect" and TENANT_SCHEMA.get():
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            await safe_tg("sendMessage", {"chat_id": actor_id,
+                "text": "Добавь своего бота в нужную группу, назначь администратором, затем отправь в этой группе команду /connect."})
+            return
+        await process_callback(callback)
         return
     message = update.get("message")
     if not message:
         return
+    user_id = int((message.get("from") or {}).get("id", 0))
+    text_value = (message.get("text") or "").strip()
+    if message.get("successful_payment") and TENANT_SCHEMA.get() is None:
+        payment = message["successful_payment"]
+        if payment.get("invoice_payload") != f"mirror_create:{user_id}":
+            return
+        with mirror_platform.db() as conn:
+            conn.execute("INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars) VALUES(%s,%s,%s,%s) ON CONFLICT(telegram_charge_id) DO NOTHING",
+                (user_id, payment["telegram_payment_charge_id"], payment.get("provider_payment_charge_id"),
+                 int(payment.get("total_amount", mirror_platform.MIRROR_PRICE_STARS))))
+        mirror_platform.set_state(user_id, "await_bot_token")
+        await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+            "text": "⭐ Оплата получена! Теперь пришли токен своего бота из @BotFather одним сообщением. Я проверю токен и подключу зеркало."})
+        return
+    if message.get("chat", {}).get("type") == "private" and TENANT_SCHEMA.get() is None:
+        state = mirror_platform.get_state(user_id)
+        if state and state["state"] == "await_bot_token":
+            try:
+                info, schema = await mirror_platform.register_bot(user_id, text_value)
+                mirror_platform.clear_state(user_id)
+                mirror_row = mirror_platform.find_bot(int(info["id"]))
+                asyncio.create_task(run_mirror_timer(mirror_row))
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": f"✅ Бот @{info.get('username')} подключён! Открой его, нажми «Подключить свой чат», добавь в группу администратором и отправь там /connect.",
+                    "reply_markup": {"inline_keyboard": [[{"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}]]}})
+            except Exception as exc:
+                log.exception("Mirror bot registration failed")
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\\nПроверь токен в @BotFather и пришли его ещё раз."})
+            return
+        if text_value.startswith("/start"):
+            await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                "text": f"🤖 Создай собственное зеркало бота за {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
+                "reply_markup": {"inline_keyboard": [[{"text": f"➕ Создать своего бота — {mirror_platform.MIRROR_PRICE_STARS} ⭐", "callback_data": "mirror:buy"}]]}})
+            return
+    if TENANT_SCHEMA.get() and message.get("chat", {}).get("type") in ("group", "supergroup"):
+        if text_value and text_value.split()[0].split("@")[0] == "/connect":
+            try:
+                await mirror_platform.link_chat(message["chat"], user_id, int(TENANT_SLUG.get()))
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "✅ Этот чат подключён к зеркалу! Управление доступно владельцу в личном чате с ботом."})
+            except Exception as exc:
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"], "text": str(exc)[:300]})
+            return
     if message.get("chat", {}).get("type") == "private":
+        if TENANT_SCHEMA.get() and text_value.startswith("/start"):
+            await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                "text": "Добро пожаловать в твоё зеркало! Подключи свою группу, чтобы начать работу.",
+                "reply_markup": {"inline_keyboard": [[{"text": "➕ Подключить свой чат", "callback_data": "mirror:connect"}]]}})
+            return
         await process_private_command(message)
     else:
         await process_message(message)
+
+async def run_mirror_timer(row):
+    tokens = mirror_platform.tenant_context(row)
+    try:
+        await star_battle_timer_loop()
+    finally:
+        mirror_platform.reset_context(tokens)
+
 
 @app.on_event("startup")
 async def startup():
     init_db()
     if not WEBHOOK_URL:
         raise RuntimeError("Set WEBHOOK_URL or deploy on Render with RENDER_EXTERNAL_URL available")
+    mirror_platform.init_registry()
     await tg("setWebhook", {
         "url": f"{WEBHOOK_URL}/telegram/webhook",
         "secret_token": WEBHOOK_SECRET,
-        "allowed_updates": ["message", "channel_post", "callback_query"],
+        "allowed_updates": ["message", "channel_post", "callback_query", "pre_checkout_query"],
         "drop_pending_updates": False
     })
     asyncio.create_task(star_battle_timer_loop())
+    for mirror_row in mirror_platform.list_active_bots():
+        asyncio.create_task(run_mirror_timer(mirror_row))
 
     # Show the admin command menu in each configured administrator's private chat.
     admin_commands = [
@@ -1376,3 +1488,35 @@ async def telegram_webhook(request: Request):
             raise HTTPException(status_code=500, detail="Update processing failed")
 
     return JSONResponse({"ok": True})
+
+@app.post("/telegram/mirror/{bot_id}")
+async def mirror_telegram_webhook(bot_id: str, request: Request):
+    row = mirror_platform.bot_from_slug(bot_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Unknown mirror bot")
+    supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+    if not hmac.compare_digest(supplied, row["webhook_secret"]):
+        raise HTTPException(status_code=403, detail="Invalid webhook secret")
+    tokens = mirror_platform.tenant_context(row)
+    try:
+        update = await request.json()
+        update_id = update.get("update_id")
+        if update_id is None:
+            return JSONResponse({"ok": True})
+        with db_connect() as conn:
+            inserted = conn.execute(
+                "INSERT INTO processed_updates(update_id) VALUES (%s) ON CONFLICT DO NOTHING RETURNING update_id",
+                (update_id,)
+            ).fetchone()
+        if inserted:
+            try:
+                await handle_update(update)
+            except Exception:
+                with db_connect() as conn:
+                    conn.execute("DELETE FROM processed_updates WHERE update_id=%s", (update_id,))
+                log.exception("Mirror update processing failed: bot=%s update=%s", bot_id, update_id)
+                raise HTTPException(status_code=500, detail="Mirror update processing failed")
+        return JSONResponse({"ok": True})
+    finally:
+        mirror_platform.reset_context(tokens)
+
