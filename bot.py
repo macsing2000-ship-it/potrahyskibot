@@ -413,29 +413,23 @@ async def start_star_battle():
         log.exception("Could not create STAR BATTLE event")
         return False, "Не удалось создать ивент. Проверь подключение к базе."
 
+    prize_items = [item.strip() for item in cfg["prize_label"].split("\\n") if item.strip()][:2]
+    prize_text = "\\n".join(f"{i}. {item}" for i, item in enumerate(prize_items, 1))
+    minutes, seconds = divmod(cfg["timer_seconds"], 60)
     start = await safe_tg("sendMessage", {"chat_id": chat_id, "text":
-        "⭐ STAR BATTLE НАЧАЛСЯ!\n"
-        "Отправляй платные сообщения за Telegram Stars — каждое такое сообщение становится новой заявкой на лидерство.\n"
-        f"Таймер: {cfg['timer_seconds']} сек. Победителей: {cfg['winners_count']}.\n"
-        f"Приз: {cfg['prize_label']}.\n"
-        "Новое платное сообщение перебивает лидера и запускает таймер заново!"})
+        "⭐ PREMIUM EMOJI BATTLE НАЧАЛСЯ!\\n\\n"
+        "⭐ 1 платное сообщение в чате = сумма звёзд в сообщении.\\n"
+        f"🎯 Цель: продержаться {minutes} мин {seconds} сек без перебива.\\n\\n"
+        "🎁 Призы (1–2 место):\\n" + (prize_text or "1. Главный приз\\n2. Дополнительный приз") +
+        "\\n\\nПобедитель — лидер, после которого истечёт таймер. Следующие места получают предыдущие лидеры."})
     if not start:
         with db_connect() as conn:
             conn.execute("UPDATE star_battle_events SET status='cancelled', ended_at=NOW() WHERE id=%s", (event_id,))
         return False, "Не удалось отправить стартовое сообщение. Проверь права бота."
     await pin_chat_message(chat_id, int(start["message_id"]))
-    timer = await safe_tg("sendMessage", {"chat_id": chat_id, "text":
-        f"⏱ STAR BATTLE активен — осталось {cfg['timer_seconds']} сек.\n"
-        "Пока никто не стал лидером. Первое платное сообщение займёт первое место."})
-    if not timer:
-        with db_connect() as conn:
-            conn.execute("UPDATE star_battle_events SET status='cancelled', ended_at=NOW() WHERE id=%s", (event_id,))
-        await safe_tg("editMessageText", {"chat_id": chat_id, "message_id": start["message_id"],
-                                          "text": "STAR BATTLE отменён: не удалось создать таймер."})
-        return False, "Не удалось создать таймер. Ивент отменён."
     with db_connect() as conn:
-        conn.execute("UPDATE star_battle_events SET start_message_id=%s, timer_message_id=%s WHERE id=%s",
-                     (start["message_id"], timer["message_id"], event_id))
+        conn.execute("UPDATE star_battle_events SET start_message_id=%s WHERE id=%s",
+                     (start["message_id"], event_id))
     star_battle_wakeup.set()
     return True, "STAR BATTLE запущен в группе!"
 
