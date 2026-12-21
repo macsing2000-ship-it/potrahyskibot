@@ -18,7 +18,7 @@ tenant_slug = ContextVar("tenant_slug", default=None)
 DATABASE_URL = os.environ["DATABASE_URL"].strip()
 PUBLIC_WEBHOOK_URL = (os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
 ENCRYPTION_KEY = os.getenv("MIRROR_TOKEN_ENCRYPTION_KEY", "").strip()
-MIRROR_PRICE_STARS = max(1, int(os.getenv("MIRROR_PRICE_STARS", "1")))
+MIRROR_PRICE_STARS = max(1, int(os.getenv("MIRROR_PRICE_STARS", "50")))
 
 def cipher():
     if not ENCRYPTION_KEY:
@@ -72,6 +72,10 @@ def init_registry():
         CREATE TABLE IF NOT EXISTS mirror_config (
           key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""")
+        c.execute("""
+        INSERT INTO mirror_config(key, value) VALUES ('price_stars', '50')
+        ON CONFLICT(key) DO NOTHING
+        """)
 
 def set_state(owner_id: int, state: str, payload=None):
     with db() as c:
