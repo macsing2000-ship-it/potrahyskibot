@@ -50,6 +50,7 @@ if not 0 <= DEFAULT_WIN_CHANCE <= 1:
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 app = FastAPI(title="potrahyskibot")
 star_battle_wakeup = asyncio.Event()
+MIRROR_TIMER_TASKS = {}
 
 def db_connect():
     conn = psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
@@ -1354,6 +1355,36 @@ async def handle_update(update: dict):
             await safe_tg("sendMessage", {"chat_id": actor_id,
                 "text": "Добавь своего бота в нужную группу, назначь администратором, затем отправь в этой группе команду /connect."})
             return
+        if data == "mirror:cancel" and TENANT_SCHEMA.get() is None:
+            row = mirror_platform.find_owner_bot(actor_id)
+            if not row:
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Активное зеркало не найдено."})
+                return
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            await safe_tg("sendMessage", {"chat_id": actor_id,
+                "text": f"⚠️ Полностью удалить зеркало @{row['username']}? Будут удалены настройки, статистика, розыгрыши и все данные. Бот покинет подключённые группы. Это действие необратимо.",
+                "reply_markup": {"inline_keyboard": [[{"text": "🗑 Да, удалить полностью", "callback_data": "mirror:cancel_confirm"}], [{"text": "↩️ Нет, оставить", "callback_data": "mirror:cancel_back"}]]}})
+            return
+        if data == "mirror:cancel_back" and TENANT_SCHEMA.get() is None:
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Удаление отменено."})
+            return
+        if data == "mirror:cancel_confirm" and TENANT_SCHEMA.get() is None:
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Удаляю зеркало..."})
+            row = mirror_platform.find_owner_bot(actor_id)
+            if not row:
+                await safe_tg("sendMessage", {"chat_id": actor_id, "text": "Активное зеркало не найдено."})
+                return
+            task = MIRROR_TIMER_TASKS.pop(int(row["bot_id"]), None)
+            if task and not task.done():
+                task.cancel()
+            try:
+                await mirror_platform.delete_mirror(actor_id)
+                await safe_tg("sendMessage", {"chat_id": actor_id,
+                    "text": f"🗑 Зеркало @{row['username']} полностью удалено. Все его данные удалены, бот отключён от подключённых групп. Создать новое можно через /start."})
+            except Exception as exc:
+                log.exception("Mirror deletion failed for owner %s", actor_id)
+                await safe_tg("sendMessage", {"chat_id": actor_id, "text": f"Не удалось удалить зеркало: {str(exc)[:250]}. Обратись к администратору."})
+            return
         await process_callback(callback)
         return
     message = update.get("message")
@@ -1381,7 +1412,7 @@ async def handle_update(update: dict):
                 info, schema = await mirror_platform.register_bot(user_id, text_value)
                 mirror_platform.clear_state(user_id)
                 mirror_row = mirror_platform.find_bot(int(info["id"]))
-                asyncio.create_task(run_mirror_timer(mirror_row))
+                start_mirror_timer(mirror_row)
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": f"✅ Бот @{info.get('username')} подключён! Открой его, нажми «Подключить свой чат», добавь в группу администратором и отправь там /connect.",
                     "reply_markup": {"inline_keyboard": [[{"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}]]}})
@@ -1391,9 +1422,15 @@ async def handle_update(update: dict):
                     "text": f"Не получилось подключить токен: {str(exc)[:250]}\\nПроверь токен в @BotFather и пришли его ещё раз."})
             return
         if text_value.startswith("/start"):
+            owned = mirror_platform.find_owner_bot(user_id)
+            if owned:
+                intro = f"👋 Привет! Твоё зеркало @{owned['username']} уже подключено. Если захочешь отказаться от него, можешь полностью удалить его кнопкой ниже."
+                buttons = [[{"text": "🗑 Отменить и удалить зеркало", "callback_data": "mirror:cancel"}]]
+            else:
+                intro = f"👋 Привет! Здесь ты можешь создать собственную копию нашего бота для своего чата.\n\n🤖 У зеркала будет отдельное управление и свои настройки. Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!\n\nСтоимость создания: {mirror_platform.MIRROR_PRICE_STARS} ⭐."
+                buttons = [[{"text": f"➕ Создать своего бота — {mirror_platform.MIRROR_PRICE_STARS} ⭐", "callback_data": "mirror:buy"}]]
             await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                "text": f"👋 Привет! Здесь ты можешь создать собственную копию нашего бота для своего чата.\n\n🤖 У зеркала будет отдельное управление и свои настройки. Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!\n\nСтоимость создания: {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
-                "reply_markup": {"inline_keyboard": [[{"text": f"➕ Создать своего бота — {mirror_platform.MIRROR_PRICE_STARS} ⭐", "callback_data": "mirror:buy"}]]}})
+                "text": intro, "reply_markup": {"inline_keyboard": buttons}})
             return
     if TENANT_SCHEMA.get() and message.get("chat", {}).get("type") in ("group", "supergroup"):
         if text_value and text_value.split()[0].split("@")[0] == "/connect":
@@ -1420,6 +1457,15 @@ async def run_mirror_timer(row):
         await star_battle_timer_loop()
     finally:
         mirror_platform.reset_context(tokens)
+
+def start_mirror_timer(row):
+    bot_id = int(row["bot_id"])
+    previous = MIRROR_TIMER_TASKS.get(bot_id)
+    if previous and not previous.done():
+        previous.cancel()
+    task = asyncio.create_task(run_mirror_timer(row))
+    MIRROR_TIMER_TASKS[bot_id] = task
+    return task
 
 
 @app.on_event("startup")
