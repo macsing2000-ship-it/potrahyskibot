@@ -1222,6 +1222,25 @@ async def process_private_command(message: dict):
         return
 
     command = text_value.split()[0].split("@")[0] if text_value else ""
+    if command == "/mirrorprice":
+        if not is_admin(admin_id):
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "⛔ Эта команда доступна только администратору."})
+            return
+        parts = text_value.split()
+        if len(parts) == 1:
+            await safe_tg("sendMessage", {"chat_id": chat_id,
+                "text": f"💫 Текущая цена создания зеркала: {mirror_platform.get_price()} ⭐.\\nЧтобы изменить: /mirrorprice 50"})
+            return
+        if len(parts) != 2 or not parts[1].isdigit():
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Используй: /mirrorprice 50"})
+            return
+        try:
+            price = mirror_platform.set_price(int(parts[1]))
+            await safe_tg("sendMessage", {"chat_id": chat_id,
+                "text": f"✅ Цена создания зеркала изменена: {price} ⭐. Новая цена действует для следующих оплат."})
+        except Exception as exc:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": str(exc)})
+        return
     if command == "/start":
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Привет! Я бот розыгрыша Мишки в чате @RollVSchat.\n\nОткрой /panel — все настройки и действия доступны через инлайн-кнопки."})
     elif command == "/panel":
@@ -1346,8 +1365,8 @@ async def handle_update(update: dict):
                 return
             link = await mirror_platform.create_invoice(BOT_TOKEN, actor_id)
             await safe_tg("sendMessage", {"chat_id": actor_id,
-                "text": f"Оплата создания зеркала: {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
-                "reply_markup": {"inline_keyboard": [[{"text": f"Оплатить {mirror_platform.MIRROR_PRICE_STARS} ⭐", "url": link}]]}})
+                "text": f"Оплата создания зеркала: {mirror_platform.get_price()} ⭐.",
+                "reply_markup": {"inline_keyboard": [[{"text": f"Оплатить {mirror_platform.get_price()} ⭐", "url": link}]]}})
             await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
             return
         if data == "mirror:connect" and TENANT_SCHEMA.get():
@@ -1400,7 +1419,7 @@ async def handle_update(update: dict):
             conn.execute("SET search_path TO public")
             conn.execute("INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars) VALUES(%s,%s,%s,%s) ON CONFLICT(telegram_charge_id) DO NOTHING",
                 (user_id, payment["telegram_payment_charge_id"], payment.get("provider_payment_charge_id"),
-                 int(payment.get("total_amount", mirror_platform.MIRROR_PRICE_STARS))))
+                 int(payment.get("total_amount", mirror_platform.get_price()))))
         mirror_platform.set_state(user_id, "await_bot_token")
         await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
             "text": "⭐ Оплата получена! Теперь пришли токен своего бота из @BotFather одним сообщением. Я проверю токен и подключу зеркало."})
@@ -1427,8 +1446,8 @@ async def handle_update(update: dict):
                 intro = f"👋 Привет! Твоё зеркало @{owned['username']} уже подключено. Если захочешь отказаться от него, можешь полностью удалить его кнопкой ниже."
                 buttons = [[{"text": "🗑 Отменить и удалить зеркало", "callback_data": "mirror:cancel"}]]
             else:
-                intro = f"👋 Привет! Здесь ты можешь создать собственную копию нашего бота для своего чата.\n\n🤖 У зеркала будет отдельное управление и свои настройки. Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!\n\nСтоимость создания: {mirror_platform.MIRROR_PRICE_STARS} ⭐."
-                buttons = [[{"text": f"➕ Создать своего бота — {mirror_platform.MIRROR_PRICE_STARS} ⭐", "callback_data": "mirror:buy"}]]
+                intro = f"👋 Привет! Здесь ты можешь создать собственную копию нашего бота для своего чата.\n\n🤖 У зеркала будет отдельное управление и свои настройки. Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!\n\nСтоимость создания: {mirror_platform.get_price()} ⭐."
+                buttons = [[{"text": f"➕ Создать своего бота — {mirror_platform.get_price()} ⭐", "callback_data": "mirror:buy"}]]
             await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                 "text": intro, "reply_markup": {"inline_keyboard": buttons}})
             return
