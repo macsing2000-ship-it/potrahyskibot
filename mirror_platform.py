@@ -110,6 +110,7 @@ async def register_bot(owner_id: int, token: str):
     if not info or not info.get("is_bot"):
         raise ValueError("Этот токен не принадлежит боту")
     with db() as c:
+        c.execute("SET search_path TO public")
         exists = c.execute("SELECT id FROM mirror_bots WHERE bot_id=%s", (info["id"],)).fetchone()
         if exists: raise ValueError("Этот бот уже подключён")
         # Stable opaque schema, no owner data in schema name.
@@ -132,6 +133,7 @@ def find_bot(bot_id: int):
     previous = tenant_schema.set(None)
     try:
         with db() as c:
+            c.execute("SET search_path TO public")
             return c.execute("SELECT * FROM mirror_bots WHERE bot_id=%s AND status='active'", (bot_id,)).fetchone()
     finally:
         tenant_schema.reset(previous)
@@ -186,4 +188,5 @@ async def link_chat(chat: dict, actor_id: int, current_bot_id: int):
 
 def list_active_bots():
     with db() as c:
+        c.execute("SET search_path TO public")
         return c.execute("SELECT * FROM mirror_bots WHERE status='active'").fetchall()
