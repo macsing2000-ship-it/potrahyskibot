@@ -190,3 +190,53 @@ def list_active_bots():
     with db() as c:
         c.execute("SET search_path TO public")
         return c.execute("SELECT * FROM mirror_bots WHERE status='active'").fetchall()
+
+
+def find_owner_bot(owner_id: int):
+    with db() as conn:
+        conn.execute("SET search_path TO public")
+        return conn.execute(
+            "SELECT * FROM mirror_bots WHERE owner_id=%s AND status='active' ORDER BY created_at DESC LIMIT 1",
+            (owner_id,)
+        ).fetchone()
+
+
+async def delete_mirror(owner_id: int):
+    """Permanently delete an owner's mirror and its isolated tenant schema."""
+    row = find_owner_bot(owner_id)
+    if not row:
+        raise ValueError("Активное зеркало не найдено.")
+    token = decrypt_token(row["token_ciphertext"])
+    schema = row["schema_name"]
+
+    tenant = tenant_schema.set(schema)
+    try:
+        with db() as conn:
+            chats = conn.execute("SELECT chat_id FROM tenant_chat").fetchall()
+    finally:
+        tenant_schema.reset(tenant)
+
+    try:
+        await telegram(token, "deleteWebhook", {"drop_pending_updates": True})
+    except Exception:
+        log.exception("Could not remove webhook for mirror %s", row["bot_id"])
+    for item in chats:
+        try:
+            await telegram(token, "leaveChat", {"chat_id": int(item["chat_id"])})
+        except Exception:
+            log.exception("Could not remove mirror %s from chat %s", row["bot_id"], item["chat_id"])
+
+    if not re.fullmatch(r"tenant_[a-f0-9]{16}", schema):
+        raise RuntimeError("Invalid tenant schema name")
+    with db() as conn:
+        conn.execute("SET search_path TO public")
+        current = conn.execute(
+            "SELECT id,schema_name FROM mirror_bots WHERE id=%s AND owner_id=%s AND status='active' FOR UPDATE",
+            (row["id"], owner_id)
+        ).fetchone()
+        if not current or current["schema_name"] != schema:
+            raise ValueError("Зеркало уже отключено или изменилось.")
+        conn.execute('DROP SCHEMA "' + schema + '" CASCADE')
+        conn.execute("DELETE FROM mirror_bots WHERE id=%s", (row["id"],))
+        conn.execute("DELETE FROM mirror_onboarding WHERE owner_id=%s", (owner_id,))
+    return row
