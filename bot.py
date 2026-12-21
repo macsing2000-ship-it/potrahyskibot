@@ -1229,7 +1229,7 @@ async def process_private_command(message: dict):
         parts = text_value.split()
         if len(parts) == 1:
             await safe_tg("sendMessage", {"chat_id": chat_id,
-                "text": f"💫 Текущая цена создания зеркала: {mirror_platform.get_price()} ⭐.\\nЧтобы изменить: /mirrorprice 50"})
+                "text": f"💫 Текущая цена создания зеркала: {mirror_platform.get_price()} ⭐.\nЧтобы изменить: /mirrorprice 50"})
             return
         if len(parts) != 2 or not parts[1].isdigit():
             await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Используй: /mirrorprice 50"})
@@ -1506,7 +1506,8 @@ async def startup():
     # Show the admin command menu in each configured administrator's private chat.
     admin_commands = [
         {"command": "start", "description": "Открыть меню администратора"},
-        {"command": "panel", "description": "Открыть панель управления"}
+        {"command": "panel", "description": "Открыть панель управления"},
+        {"command": "mirrorprice", "description": "Изменить цену зеркала (админ)"}
     ]
     for admin_id in ADMIN_IDS:
         await safe_tg("setMyCommands", {
