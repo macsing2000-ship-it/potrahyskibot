@@ -1223,8 +1223,8 @@ async def process_private_command(message: dict):
 
     command = text_value.split()[0].split("@")[0] if text_value else ""
     if command == "/mirrorprice":
-        if not is_admin(admin_id):
-            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "⛔ Эта команда доступна только администратору."})
+        if TENANT_SCHEMA.get() is not None or admin_id not in ADMIN_IDS:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "⛔ Эта команда доступна только владельцу основного бота."})
             return
         parts = text_value.split()
         if len(parts) == 1:
@@ -1500,8 +1500,23 @@ async def startup():
         "drop_pending_updates": False
     })
     asyncio.create_task(star_battle_timer_loop())
+    mirror_admin_commands = [
+        {"command": "start", "description": "Открыть меню бота"},
+        {"command": "panel", "description": "Панель управления"}
+    ]
     for mirror_row in mirror_platform.list_active_bots():
         asyncio.create_task(run_mirror_timer(mirror_row))
+        # Keep each mirror's Telegram command menu in sync with the shared app.
+        mirror_tokens = mirror_platform.tenant_context(mirror_row)
+        try:
+            await safe_tg("setMyCommands", {
+                "commands": mirror_admin_commands,
+                "scope": {"type": "chat", "chat_id": int(mirror_row["owner_id"])}
+            })
+        except Exception:
+            log.exception("Could not sync command menu for mirror %s", mirror_row["bot_id"])
+        finally:
+            mirror_platform.reset_context(mirror_tokens)
 
     # Show the admin command menu in each configured administrator's private chat.
     admin_commands = [
