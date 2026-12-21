@@ -1366,6 +1366,7 @@ async def handle_update(update: dict):
         if payment.get("invoice_payload") != f"mirror_create:{user_id}":
             return
         with mirror_platform.db() as conn:
+            conn.execute("SET search_path TO public")
             conn.execute("INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars) VALUES(%s,%s,%s,%s) ON CONFLICT(telegram_charge_id) DO NOTHING",
                 (user_id, payment["telegram_payment_charge_id"], payment.get("provider_payment_charge_id"),
                  int(payment.get("total_amount", mirror_platform.MIRROR_PRICE_STARS))))
