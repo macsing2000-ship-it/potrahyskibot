@@ -1392,7 +1392,7 @@ async def handle_update(update: dict):
             return
         if text_value.startswith("/start"):
             await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                "text": f"🤖 Создай собственное зеркало бота за {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
+                "text": f"👋 Привет! Здесь ты можешь создать собственную копию нашего бота для своего чата.\n\n🤖 У зеркала будет отдельное управление и свои настройки. Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!\n\nСтоимость создания: {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
                 "reply_markup": {"inline_keyboard": [[{"text": f"➕ Создать своего бота — {mirror_platform.MIRROR_PRICE_STARS} ⭐", "callback_data": "mirror:buy"}]]}})
             return
     if TENANT_SCHEMA.get() and message.get("chat", {}).get("type") in ("group", "supergroup"):
