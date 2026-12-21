@@ -45,7 +45,9 @@ def db():
     return conn
 
 def init_registry():
+    # The mirror registry is global and must never inherit a tenant search_path.
     with db() as c:
+        c.execute("SET search_path TO public")
         c.execute("""
         CREATE TABLE IF NOT EXISTS mirror_bots (
           id BIGSERIAL PRIMARY KEY, owner_id BIGINT NOT NULL,
@@ -69,16 +71,20 @@ def init_registry():
 
 def set_state(owner_id: int, state: str, payload=None):
     with db() as c:
+        c.execute("SET search_path TO public")
         c.execute("""INSERT INTO mirror_onboarding(owner_id,state,payload) VALUES(%s,%s,%s)
         ON CONFLICT(owner_id) DO UPDATE SET state=EXCLUDED.state,payload=EXCLUDED.payload,updated_at=NOW()""",
         (owner_id, state, Jsonb(payload or {})))
 
 def get_state(owner_id: int):
     with db() as c:
+        c.execute("SET search_path TO public")
         return c.execute("SELECT state,payload FROM mirror_onboarding WHERE owner_id=%s", (owner_id,)).fetchone()
 
 def clear_state(owner_id: int):
-    with db() as c: c.execute("DELETE FROM mirror_onboarding WHERE owner_id=%s", (owner_id,))
+    with db() as c:
+        c.execute("SET search_path TO public")
+        c.execute("DELETE FROM mirror_onboarding WHERE owner_id=%s", (owner_id,))
 
 async def telegram(token: str, method: str, payload: dict):
     import httpx
