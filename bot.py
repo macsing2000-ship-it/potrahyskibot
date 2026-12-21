@@ -50,6 +50,7 @@ if not 0 <= DEFAULT_WIN_CHANCE <= 1:
 API = f"https://api.telegram.org/bot{BOT_TOKEN}"
 app = FastAPI(title="potrahyskibot")
 star_battle_wakeup = asyncio.Event()
+MIRROR_TIMER_TASKS = {}
 
 def db_connect():
     conn = psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
@@ -1221,6 +1222,25 @@ async def process_private_command(message: dict):
         return
 
     command = text_value.split()[0].split("@")[0] if text_value else ""
+    if command == "/mirrorprice":
+        if not is_admin(admin_id):
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "⛔ Эта команда доступна только администратору."})
+            return
+        parts = text_value.split()
+        if len(parts) == 1:
+            await safe_tg("sendMessage", {"chat_id": chat_id,
+                "text": f"💫 Текущая цена создания зеркала: {mirror_platform.get_price()} ⭐.\nЧтобы изменить: /mirrorprice 50"})
+            return
+        if len(parts) != 2 or not parts[1].isdigit():
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Используй: /mirrorprice 50"})
+            return
+        try:
+            price = mirror_platform.set_price(int(parts[1]))
+            await safe_tg("sendMessage", {"chat_id": chat_id,
+                "text": f"✅ Цена создания зеркала изменена: {price} ⭐. Новая цена действует для следующих оплат."})
+        except Exception as exc:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": str(exc)})
+        return
     if command == "/start":
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Привет! Я бот розыгрыша Мишки в чате @RollVSchat.\n\nОткрой /panel — все настройки и действия доступны через инлайн-кнопки."})
     elif command == "/panel":
@@ -1345,14 +1365,44 @@ async def handle_update(update: dict):
                 return
             link = await mirror_platform.create_invoice(BOT_TOKEN, actor_id)
             await safe_tg("sendMessage", {"chat_id": actor_id,
-                "text": f"Оплата создания зеркала: {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
-                "reply_markup": {"inline_keyboard": [[{"text": f"Оплатить {mirror_platform.MIRROR_PRICE_STARS} ⭐", "url": link}]]}})
+                "text": f"Оплата создания зеркала: {mirror_platform.get_price()} ⭐.",
+                "reply_markup": {"inline_keyboard": [[{"text": f"Оплатить {mirror_platform.get_price()} ⭐", "url": link}]]}})
             await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
             return
         if data == "mirror:connect" and TENANT_SCHEMA.get():
             await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
             await safe_tg("sendMessage", {"chat_id": actor_id,
                 "text": "Добавь своего бота в нужную группу, назначь администратором, затем отправь в этой группе команду /connect."})
+            return
+        if data == "mirror:cancel" and TENANT_SCHEMA.get() is None:
+            row = mirror_platform.find_owner_bot(actor_id)
+            if not row:
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Активное зеркало не найдено."})
+                return
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            await safe_tg("sendMessage", {"chat_id": actor_id,
+                "text": f"⚠️ Полностью удалить зеркало @{row['username']}? Будут удалены настройки, статистика, розыгрыши и все данные. Бот покинет подключённые группы. Это действие необратимо.",
+                "reply_markup": {"inline_keyboard": [[{"text": "🗑 Да, удалить полностью", "callback_data": "mirror:cancel_confirm"}], [{"text": "↩️ Нет, оставить", "callback_data": "mirror:cancel_back"}]]}})
+            return
+        if data == "mirror:cancel_back" and TENANT_SCHEMA.get() is None:
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Удаление отменено."})
+            return
+        if data == "mirror:cancel_confirm" and TENANT_SCHEMA.get() is None:
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Удаляю зеркало..."})
+            row = mirror_platform.find_owner_bot(actor_id)
+            if not row:
+                await safe_tg("sendMessage", {"chat_id": actor_id, "text": "Активное зеркало не найдено."})
+                return
+            task = MIRROR_TIMER_TASKS.pop(int(row["bot_id"]), None)
+            if task and not task.done():
+                task.cancel()
+            try:
+                await mirror_platform.delete_mirror(actor_id)
+                await safe_tg("sendMessage", {"chat_id": actor_id,
+                    "text": f"🗑 Зеркало @{row['username']} полностью удалено. Все его данные удалены, бот отключён от подключённых групп. Создать новое можно через /start."})
+            except Exception as exc:
+                log.exception("Mirror deletion failed for owner %s", actor_id)
+                await safe_tg("sendMessage", {"chat_id": actor_id, "text": f"Не удалось удалить зеркало: {str(exc)[:250]}. Обратись к администратору."})
             return
         await process_callback(callback)
         return
@@ -1369,7 +1419,7 @@ async def handle_update(update: dict):
             conn.execute("SET search_path TO public")
             conn.execute("INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars) VALUES(%s,%s,%s,%s) ON CONFLICT(telegram_charge_id) DO NOTHING",
                 (user_id, payment["telegram_payment_charge_id"], payment.get("provider_payment_charge_id"),
-                 int(payment.get("total_amount", mirror_platform.MIRROR_PRICE_STARS))))
+                 int(payment.get("total_amount", mirror_platform.get_price()))))
         mirror_platform.set_state(user_id, "await_bot_token")
         await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
             "text": "⭐ Оплата получена! Теперь пришли токен своего бота из @BotFather одним сообщением. Я проверю токен и подключу зеркало."})
@@ -1381,7 +1431,7 @@ async def handle_update(update: dict):
                 info, schema = await mirror_platform.register_bot(user_id, text_value)
                 mirror_platform.clear_state(user_id)
                 mirror_row = mirror_platform.find_bot(int(info["id"]))
-                asyncio.create_task(run_mirror_timer(mirror_row))
+                start_mirror_timer(mirror_row)
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": f"✅ Бот @{info.get('username')} подключён! Открой его, нажми «Подключить свой чат», добавь в группу администратором и отправь там /connect.",
                     "reply_markup": {"inline_keyboard": [[{"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}]]}})
@@ -1391,9 +1441,15 @@ async def handle_update(update: dict):
                     "text": f"Не получилось подключить токен: {str(exc)[:250]}\\nПроверь токен в @BotFather и пришли его ещё раз."})
             return
         if text_value.startswith("/start"):
+            owned = mirror_platform.find_owner_bot(user_id)
+            if owned:
+                intro = f"👋 Привет! Твоё зеркало @{owned['username']} уже подключено. Если захочешь отказаться от него, можешь полностью удалить его кнопкой ниже."
+                buttons = [[{"text": "🗑 Отменить и удалить зеркало", "callback_data": "mirror:cancel"}]]
+            else:
+                intro = f"👋 Привет! Здесь ты можешь создать собственную копию нашего бота для своего чата.\n\n🤖 У зеркала будет отдельное управление и свои настройки. Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!\n\nСтоимость создания: {mirror_platform.get_price()} ⭐."
+                buttons = [[{"text": f"➕ Создать своего бота — {mirror_platform.get_price()} ⭐", "callback_data": "mirror:buy"}]]
             await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                "text": f"👋 Привет! Здесь ты можешь создать собственную копию нашего бота для своего чата.\n\n🤖 У зеркала будет отдельное управление и свои настройки. Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!\n\nСтоимость создания: {mirror_platform.MIRROR_PRICE_STARS} ⭐.",
-                "reply_markup": {"inline_keyboard": [[{"text": f"➕ Создать своего бота — {mirror_platform.MIRROR_PRICE_STARS} ⭐", "callback_data": "mirror:buy"}]]}})
+                "text": intro, "reply_markup": {"inline_keyboard": buttons}})
             return
     if TENANT_SCHEMA.get() and message.get("chat", {}).get("type") in ("group", "supergroup"):
         if text_value and text_value.split()[0].split("@")[0] == "/connect":
@@ -1421,6 +1477,15 @@ async def run_mirror_timer(row):
     finally:
         mirror_platform.reset_context(tokens)
 
+def start_mirror_timer(row):
+    bot_id = int(row["bot_id"])
+    previous = MIRROR_TIMER_TASKS.get(bot_id)
+    if previous and not previous.done():
+        previous.cancel()
+    task = asyncio.create_task(run_mirror_timer(row))
+    MIRROR_TIMER_TASKS[bot_id] = task
+    return task
+
 
 @app.on_event("startup")
 async def startup():
@@ -1441,7 +1506,8 @@ async def startup():
     # Show the admin command menu in each configured administrator's private chat.
     admin_commands = [
         {"command": "start", "description": "Открыть меню администратора"},
-        {"command": "panel", "description": "Открыть панель управления"}
+        {"command": "panel", "description": "Открыть панель управления"},
+        {"command": "mirrorprice", "description": "Изменить цену зеркала (админ)"}
     ]
     for admin_id in ADMIN_IDS:
         await safe_tg("setMyCommands", {

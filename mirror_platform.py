@@ -68,6 +68,10 @@ def init_registry():
           owner_id BIGINT PRIMARY KEY, state TEXT NOT NULL,
           payload JSONB NOT NULL DEFAULT '{}'::jsonb, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""")
+        c.execute("""
+        CREATE TABLE IF NOT EXISTS mirror_config (
+          key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""")
 
 def set_state(owner_id: int, state: str, payload=None):
     with db() as c:
@@ -96,11 +100,28 @@ async def telegram(token: str, method: str, payload: dict):
             raise RuntimeError(f"Telegram {method}: {data}")
         return data.get("result")
 
+def get_price() -> int:
+    with db() as c:
+        c.execute("SET search_path TO public")
+        row = c.execute("SELECT value FROM mirror_config WHERE key='price_stars'").fetchone()
+    return max(1, int(row["value"])) if row else MIRROR_PRICE_STARS
+
+def set_price(value: int) -> int:
+    value = int(value)
+    if value < 1 or value > 100000:
+        raise ValueError("Цена должна быть от 1 до 100000 звёзд.")
+    with db() as c:
+        c.execute("SET search_path TO public")
+        c.execute("""INSERT INTO mirror_config(key,value) VALUES('price_stars',%s)
+        ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()""", (str(value),))
+    return value
+
 async def create_invoice(main_token: str, owner_id: int):
+    price = get_price()
     return await telegram(main_token, "createInvoiceLink", {
       "title":"Создание личного бота", "description":"Подключение собственного зеркала бота",
       "payload":f"mirror_create:{owner_id}", "provider_token":"", "currency":"XTR",
-      "prices":[{"label":"Создание зеркала","amount":MIRROR_PRICE_STARS}]
+      "prices":[{"label":"Создание зеркала","amount":price}]
     })
 
 async def register_bot(owner_id: int, token: str):
@@ -190,3 +211,53 @@ def list_active_bots():
     with db() as c:
         c.execute("SET search_path TO public")
         return c.execute("SELECT * FROM mirror_bots WHERE status='active'").fetchall()
+
+
+def find_owner_bot(owner_id: int):
+    with db() as conn:
+        conn.execute("SET search_path TO public")
+        return conn.execute(
+            "SELECT * FROM mirror_bots WHERE owner_id=%s AND status='active' ORDER BY created_at DESC LIMIT 1",
+            (owner_id,)
+        ).fetchone()
+
+
+async def delete_mirror(owner_id: int):
+    """Permanently delete an owner's mirror and its isolated tenant schema."""
+    row = find_owner_bot(owner_id)
+    if not row:
+        raise ValueError("Активное зеркало не найдено.")
+    token = decrypt_token(row["token_ciphertext"])
+    schema = row["schema_name"]
+
+    tenant = tenant_schema.set(schema)
+    try:
+        with db() as conn:
+            chats = conn.execute("SELECT chat_id FROM tenant_chat").fetchall()
+    finally:
+        tenant_schema.reset(tenant)
+
+    try:
+        await telegram(token, "deleteWebhook", {"drop_pending_updates": True})
+    except Exception:
+        log.exception("Could not remove webhook for mirror %s", row["bot_id"])
+    for item in chats:
+        try:
+            await telegram(token, "leaveChat", {"chat_id": int(item["chat_id"])})
+        except Exception:
+            log.exception("Could not remove mirror %s from chat %s", row["bot_id"], item["chat_id"])
+
+    if not re.fullmatch(r"tenant_[a-f0-9]{16}", schema):
+        raise RuntimeError("Invalid tenant schema name")
+    with db() as conn:
+        conn.execute("SET search_path TO public")
+        current = conn.execute(
+            "SELECT id,schema_name FROM mirror_bots WHERE id=%s AND owner_id=%s AND status='active' FOR UPDATE",
+            (row["id"], owner_id)
+        ).fetchone()
+        if not current or current["schema_name"] != schema:
+            raise ValueError("Зеркало уже отключено или изменилось.")
+        conn.execute('DROP SCHEMA "' + schema + '" CASCADE')
+        conn.execute("DELETE FROM mirror_bots WHERE id=%s", (row["id"],))
+        conn.execute("DELETE FROM mirror_onboarding WHERE owner_id=%s", (owner_id,))
+    return row
