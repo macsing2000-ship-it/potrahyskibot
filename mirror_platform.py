@@ -68,6 +68,10 @@ def init_registry():
           owner_id BIGINT PRIMARY KEY, state TEXT NOT NULL,
           payload JSONB NOT NULL DEFAULT '{}'::jsonb, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""")
+        c.execute("""
+        CREATE TABLE IF NOT EXISTS mirror_config (
+          key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""")
 
 def set_state(owner_id: int, state: str, payload=None):
     with db() as c:
@@ -96,11 +100,28 @@ async def telegram(token: str, method: str, payload: dict):
             raise RuntimeError(f"Telegram {method}: {data}")
         return data.get("result")
 
+def get_price() -> int:
+    with db() as c:
+        c.execute("SET search_path TO public")
+        row = c.execute("SELECT value FROM mirror_config WHERE key='price_stars'").fetchone()
+    return max(1, int(row["value"])) if row else MIRROR_PRICE_STARS
+
+def set_price(value: int) -> int:
+    value = int(value)
+    if value < 1 or value > 100000:
+        raise ValueError("Цена должна быть от 1 до 100000 звёзд.")
+    with db() as c:
+        c.execute("SET search_path TO public")
+        c.execute("""INSERT INTO mirror_config(key,value) VALUES('price_stars',%s)
+        ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()""", (str(value),))
+    return value
+
 async def create_invoice(main_token: str, owner_id: int):
+    price = get_price()
     return await telegram(main_token, "createInvoiceLink", {
       "title":"Создание личного бота", "description":"Подключение собственного зеркала бота",
       "payload":f"mirror_create:{owner_id}", "provider_token":"", "currency":"XTR",
-      "prices":[{"label":"Создание зеркала","amount":MIRROR_PRICE_STARS}]
+      "prices":[{"label":"Создание зеркала","amount":price}]
     })
 
 async def register_bot(owner_id: int, token: str):
