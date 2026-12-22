@@ -1426,12 +1426,33 @@ async def handle_update(update: dict):
             return
         if text_value.startswith("/start"):
             owned = mirror_platform.find_owner_bot(user_id)
+            chat_button = {"text": "💬 Наш чат", "url": f"https://t.me/{GROUP_CHAT_USERNAME}"}
+            stars_button = {"text": "⭐ Дешёвые звёзды", "url": AD_BUTTON_URL}
             if owned:
-                intro = f"👋 Привет! Твоё зеркало @{owned['username']} уже подключено. Если захочешь отказаться от него, можешь полностью удалить его кнопкой ниже."
-                buttons = [[{"text": "🗑 Отменить и удалить зеркало", "callback_data": "mirror:cancel"}]]
+                intro = (
+                    f"👋 Привет! Твоё зеркало @{owned['username']} уже подключено.\n\n"
+                    "Если захочешь отказаться от него, можешь полностью удалить его кнопкой ниже."
+                )
+                buttons = [
+                    [{"text": "🗑 Отменить и удалить зеркало", "callback_data": "mirror:cancel"}],
+                    [chat_button],
+                    [stars_button],
+                ]
             else:
-                intro = f"👋 Привет! Здесь ты можешь создать собственную копию нашего бота для своего чата.\n\n🤖 У зеркала будет отдельное управление и свои настройки. Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!\n\nСтоимость создания: {mirror_platform.get_price()} ⭐."
-                buttons = [[{"text": f"🟢 Создать своего бота — {mirror_platform.get_price()} ⭐", "callback_data": "mirror:buy", "style": "success"}]]
+                intro = (
+                    f"👋 Привет! Я бот для розыгрыша подарков в чате @{GROUP_CHAT_USERNAME}.\n\n"
+                    "Общайся в чате — возможно, именно тебе улыбнётся удача! 🍀\n\n"
+                    "🤖 Хочешь создать собственное зеркало?\n"
+                    "У зеркала будет отдельное управление и свои настройки. Подключи своего бота, "
+                    "добавь его администратором в свою группу — и можно пользоваться!\n\n"
+                    f"Стоимость создания: {mirror_platform.get_price()} ⭐."
+                )
+                buttons = [
+                    [{"text": f"🟢 Создать своего бота — {mirror_platform.get_price()} ⭐",
+                      "callback_data": "mirror:buy", "style": "success"}],
+                    [chat_button],
+                    [stars_button],
+                ]
             await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                 "text": intro, "reply_markup": {"inline_keyboard": buttons}})
             return
