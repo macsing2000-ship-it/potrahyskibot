@@ -1439,22 +1439,23 @@ async def handle_update(update: dict):
                     [stars_button],
                 ]
             else:
+                price = mirror_platform.get_price()
                 intro = (
                     f"👋 Привет! Я бот для розыгрыша подарков в чате @{GROUP_CHAT_USERNAME}.\n\n"
                     "Общайся в чате — возможно, именно тебе улыбнётся удача! 🍀\n\n"
-                    "🤖 Хочешь создать собственное зеркало?\n"
-                    "У зеркала будет отдельное управление и свои настройки. Подключи своего бота, "
-                    "добавь его администратором в свою группу — и можно пользоваться!\n\n"
-                    f"Стоимость создания: {mirror_platform.get_price()} ⭐."
+                    "📌 Хочешь создать собственное зеркало?\n\n"
+                    "<blockquote expandable>У зеркала будет отдельное управление и свои настройки. "
+                    "Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\n\n"
+                    f"Стоимость создания: {price} ⭐."
                 )
                 buttons = [
-                    [{"text": f"🟢 Создать своего бота — {mirror_platform.get_price()} ⭐",
+                    [{"text": f"🟢 Создать своего бота — {price} ⭐",
                       "callback_data": "mirror:buy", "style": "success"}],
                     [chat_button],
                     [stars_button],
                 ]
             await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                "text": intro, "reply_markup": {"inline_keyboard": buttons}})
+                "text": intro, "parse_mode": "HTML", "reply_markup": {"inline_keyboard": buttons}})
             return
     if TENANT_SCHEMA.get() and message.get("chat", {}).get("type") in ("group", "supergroup"):
         if text_value and text_value.split()[0].split("@")[0] == "/connect":
