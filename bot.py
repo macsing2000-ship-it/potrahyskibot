@@ -322,6 +322,33 @@ def daily_real_wins_count(conn) -> int:
     return int(row["n"])
 
 
+def add_selected_custom_emoji_entities(text_value: str, entities: list, emoji_ids: dict):
+    """Attach the selected Premium Emoji IDs to matching fallback emoji without disturbing saved formatting."""
+    result = [dict(item) for item in (entities or [])]
+    existing_custom_offsets = {
+        int(item.get("offset", -1))
+        for item in result
+        if item.get("type") == "custom_emoji"
+    }
+    for emoji, emoji_id in emoji_ids.items():
+        search_from = 0
+        while True:
+            position = text_value.find(emoji, search_from)
+            if position < 0:
+                break
+            offset = len(text_value[:position].encode("utf-16-le")) // 2
+            if offset not in existing_custom_offsets:
+                result.append({
+                    "type": "custom_emoji",
+                    "offset": offset,
+                    "length": len(emoji.encode("utf-16-le")) // 2,
+                    "custom_emoji_id": emoji_id,
+                })
+                existing_custom_offsets.add(offset)
+            search_from = position + len(emoji)
+    return result
+
+
 def personalize_win_message(custom: dict, user: dict):
     """Replace @username in the saved text while keeping Telegram entity offsets aligned."""
     text_value = custom.get("text", "")
@@ -981,6 +1008,15 @@ async def process_message(message: dict):
     custom = get_custom_win_message()
     if custom:
         personalized_text, personalized_entities = personalize_win_message(custom, user)
+        personalized_entities = add_selected_custom_emoji_entities(
+            personalized_text,
+            personalized_entities,
+            {
+                "🎉": "5208541126583136130",
+                "🧸": "5280598054901145762",
+                "💝": "5283228279988309088",
+            },
+        )
         await send_bear_photo(
             chat["id"], personalized_text, personalized_entities,
             reply_to_message_id=message["message_id"]
