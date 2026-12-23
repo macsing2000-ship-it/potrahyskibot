@@ -1422,7 +1422,7 @@ async def handle_update(update: dict):
             except Exception as exc:
                 log.exception("Mirror bot registration failed")
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\nПроверь токен в @BotFather и пришли его ещё раз."})
+                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\\nПроверь токен в @BotFather и пришли его ещё раз."})
             return
         if text_value.startswith("/start"):
             owned = mirror_platform.find_owner_bot(user_id)
