@@ -207,6 +207,57 @@ async def send_bear_photo(chat_id: int, caption: str = "", caption_entities=None
         return await safe_tg("sendMessage", {"chat_id": chat_id, "text": caption or "🧸"})
 
 
+async def send_custom_emoji_pack_previews(chat_id: int):
+    """Send numbered previews of the supplied Premium Emoji packs to the main bot admin."""
+    pack_names = (
+        "gifts_emoji_by_gifts_changes_bot",
+        "CrayonsEmoji",
+        "AttractiveEmoji",
+    )
+    for pack_name in pack_names:
+        sticker_set = await safe_tg("getStickerSet", {"name": pack_name})
+        if not sticker_set:
+            await safe_tg("sendMessage", {
+                "chat_id": chat_id,
+                "text": f"Не удалось получить набор {pack_name}. Проверь ссылку/название набора."
+            })
+            continue
+
+        stickers = [
+            sticker for sticker in sticker_set.get("stickers", [])
+            if sticker.get("type") == "custom_emoji" and sticker.get("custom_emoji_id")
+        ]
+        if not stickers:
+            await safe_tg("sendMessage", {
+                "chat_id": chat_id,
+                "text": f"В наборе {pack_name} не найдены Premium Emoji."
+            })
+            continue
+
+        # Keep each message short and attach one custom_emoji entity to each numbered marker.
+        for start in range(0, len(stickers), 24):
+            chunk = stickers[start:start + 24]
+            text_value = f"Набор: {sticker_set.get('title') or pack_name}\n"
+            entities = []
+            for index, sticker in enumerate(chunk, start=start + 1):
+                prefix = f"{index:02d} "
+                marker = "⭐"
+                fallback = sticker.get("emoji") or ""
+                offset = len((text_value + prefix).encode("utf-16-le")) // 2
+                text_value += prefix + marker + (f"  {fallback}" if fallback else "") + "\n"
+                entities.append({
+                    "type": "custom_emoji",
+                    "offset": offset,
+                    "length": 1,
+                    "custom_emoji_id": sticker["custom_emoji_id"],
+                })
+            await safe_tg("sendMessage", {
+                "chat_id": chat_id,
+                "text": text_value,
+                "entities": entities,
+            })
+
+
 def get_custom_win_message():
     with db_connect() as conn:
         row = conn.execute("SELECT value FROM bot_settings WHERE key='win_message'").fetchone()
@@ -1206,6 +1257,9 @@ async def process_private_command(message: dict):
         return
 
     command = text_value.split()[0].split("@")[0] if text_value else ""
+    if command == "/emojipreview":
+        await send_custom_emoji_pack_previews(chat_id)
+        return
     if command == "/mirrorprice":
         if TENANT_SCHEMA.get() is not None or admin_id not in ADMIN_IDS:
             await safe_tg("sendMessage", {"chat_id": chat_id, "text": "⛔ Эта команда доступна только владельцу основного бота."})
@@ -1422,7 +1476,7 @@ async def handle_update(update: dict):
             except Exception as exc:
                 log.exception("Mirror bot registration failed")
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\\nПроверь токен в @BotFather и пришли его ещё раз."})
+                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\nПроверь токен в @BotFather и пришли его ещё раз."})
             return
         if text_value.startswith("/start"):
             owned = mirror_platform.find_owner_bot(user_id)
@@ -1533,7 +1587,8 @@ async def startup():
     admin_commands = [
         {"command": "start", "description": "Открыть меню администратора"},
         {"command": "panel", "description": "Открыть панель управления"},
-        {"command": "mirrorprice", "description": "Изменить цену зеркала (админ)"}
+        {"command": "mirrorprice", "description": "Изменить цену зеркала (админ)"},
+        {"command": "emojipreview", "description": "Показать Premium Emoji из наборов"}
     ]
     for admin_id in ADMIN_IDS:
         await safe_tg("setMyCommands", {
