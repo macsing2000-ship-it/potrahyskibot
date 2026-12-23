@@ -647,8 +647,8 @@ async def process_star_battle_message(message: dict, paid_stars: int):
         previous_text = ('❌ Ты потерял лидерство. Тебя перебили!' if previous_user_id != int(user['id']) else '⏱ Ты обновил лидерство новым сообщением. Следи за таймером под последним сообщением.')
         await safe_tg('editMessageText', {'chat_id': chat_id, 'message_id': previous_status_message_id, 'text': previous_text})
     seconds = get_star_battle_config()['timer_seconds']
-    status = await safe_tg('sendMessage', {'chat_id': chat_id, 'reply_parameters': {'message_id': message['message_id']}, 'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'})    if status:
-        with db_connect() as conn:
+    status = await safe_tg('sendMessage', {'chat_id': chat_id, 'reply_parameters': {'message_id': message['message_id']}, 'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'})
+    if status:        with db_connect() as conn:
             conn.execute('UPDATE star_battle_entries SET status_message_id=%s, status_bucket=%s WHERE event_id=%s AND message_id=%s',
                          (status['message_id'], (seconds + 9) // 10, event['id'], message['message_id']))
     star_battle_wakeup.set()
@@ -1297,8 +1297,7 @@ async def process_callback(callback: dict):
             callback_message, "одобрено" if status == "approved" else "отклонено"
         )
     if next_keyboard is not None and callback_message.get("chat") and callback_message.get("message_id"):
-        await safe_tg("editMessageReplyMarkup", {
-            "chat_id": callback_message["chat"]["id"],
+        await safe_tg("editMessageReplyMarkup", {            "chat_id": callback_message["chat"]["id"],
             "message_id": callback_message["message_id"],
             "reply_markup": next_keyboard
         })
@@ -1339,7 +1338,8 @@ async def process_private_command(message: dict):
                 with db_connect() as conn:
                     conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
                 await safe_tg("sendMessage", {
-                    "chat_id": chat_id, "text": final_text,                    "entities": entities,
+                    "chat_id": chat_id, "text": final_text,
+                    "entities": entities,
                     "reply_markup": {"inline_keyboard": [[
                         {"text": "🚀 Опубликовать в чате", "callback_data": "panel:announcement:publish"},
                         {"text": "✖️ Отменить", "callback_data": "panel:announcement:cancel"}
