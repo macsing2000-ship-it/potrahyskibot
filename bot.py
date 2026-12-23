@@ -87,6 +87,10 @@ def init_db():
             ADD COLUMN IF NOT EXISTS is_test BOOLEAN NOT NULL DEFAULT FALSE
         """)
         conn.execute("""
+            ALTER TABLE wins
+            ADD COLUMN IF NOT EXISTS prize_type TEXT NOT NULL DEFAULT 'bear'
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS bot_settings (
                 key TEXT PRIMARY KEY,
                 value JSONB NOT NULL,
@@ -207,6 +211,23 @@ async def send_bear_photo(chat_id: int, caption: str = "", caption_entities=None
         return await safe_tg("sendMessage", {"chat_id": chat_id, "text": caption or "🧸"})
 
 
+async def send_prize_message(chat_id: int, prize_type: str, caption: str = "", caption_entities=None,
+                             keyboard=None, reply_to_message_id=None):
+    """Use the bear artwork for Bear wins; Heart wins use the matching Premium Emoji in text."""
+    if prize_type == "bear":
+        return await send_bear_photo(
+            chat_id, caption, caption_entities, keyboard, reply_to_message_id
+        )
+    payload = {"chat_id": chat_id, "text": caption}
+    if caption_entities:
+        payload["entities"] = caption_entities
+    if keyboard:
+        payload["reply_markup"] = keyboard
+    if reply_to_message_id:
+        payload["reply_parameters"] = {"message_id": reply_to_message_id}
+    return await safe_tg("sendMessage", payload)
+
+
 async def send_custom_emoji_pack_previews(chat_id: int):
     """Send numbered previews of the supplied Premium Emoji packs to the main bot admin."""
     pack_names = (
@@ -257,6 +278,58 @@ async def send_custom_emoji_pack_previews(chat_id: int):
                 "text": text_value,
                 "entities": entities,
             })
+
+
+def replace_text_preserving_entities(text_value: str, entities: list, old: str, new: str):
+    """Replace text while keeping Telegram UTF-16 entity offsets aligned."""
+    result = [dict(item) for item in (entities or [])]
+    search_from = 0
+    while True:
+        position = text_value.find(old, search_from)
+        if position < 0:
+            break
+        start_units = len(text_value[:position].encode("utf-16-le")) // 2
+        old_units = len(old.encode("utf-16-le")) // 2
+        delta = len(new.encode("utf-16-le")) // 2 - old_units
+        for entity in result:
+            start = int(entity.get("offset", 0))
+            end = start + int(entity.get("length", 0))
+            if start >= start_units + old_units:
+                entity["offset"] = start + delta
+            elif start < start_units + old_units and end > start_units:
+                entity["length"] = max(0, int(entity.get("length", 0)) + delta)
+        text_value = text_value[:position] + new + text_value[position + len(old):]
+        search_from = position + len(new)
+    return text_value, result
+
+
+def prepare_custom_win_message(custom: dict, user: dict, prize_type: str):
+    text_value, entities = personalize_win_message(custom, user)
+    if prize_type == "heart":
+        for old, new in (
+            ("Тебе выпал Мишка", "Тебе выпало Сердце"),
+            ("Тебе выпала Мишка", "Тебе выпало Сердце"),
+            ("Мишкой", "Сердцем"),
+            ("Мишке", "Сердцу"),
+            ("Мишку", "Сердце"),
+            ("Мишка", "Сердце"),
+            ("🧸", "💝"),
+        ):
+            text_value, entities = replace_text_preserving_entities(text_value, entities, old, new)
+        for entity in entities:
+            if entity.get("type") == "custom_emoji" and entity.get("custom_emoji_id") == "5280598054901145762":
+                entity["custom_emoji_id"] = "5283228279988309088"
+    return text_value, entities
+
+
+def prize_name(prize_type: str, case: str = "accusative") -> str:
+    if prize_type == "heart":
+        return {"nominative": "Сердце", "accusative": "Сердце", "genitive": "Сердца"}.get(case, "Сердце")
+    return {"nominative": "Мишка", "accusative": "Мишку", "genitive": "Мишки"}.get(case, "Мишку")
+
+
+def prize_emoji(prize_type: str) -> str:
+    return "💝" if prize_type == "heart" else "🧸"
 
 
 def get_custom_win_message():
@@ -762,7 +835,7 @@ async def render_admin_panel(chat_id: int, section: str = "main", message_id=Non
             today = daily_real_wins_count(conn)
             events = conn.execute("SELECT COUNT(*) AS n FROM star_battle_events WHERE status='finished'").fetchone()["n"]
         counts = {r["status"]: int(r["n"]) for r in rows}
-        texts["stats"] = (f"📊 СТАТИСТИКА\nЗаявок на Мишку: {total}\nОжидают: {counts.get('pending', 0)}\n"
+        texts["stats"] = (f"📊 СТАТИСТИКА\nЗаявок на подарки: {total}\nОжидают: {counts.get('pending', 0)}\n"
                           f"Одобрены: {counts.get('approved', 0)}\nВыданы: {counts.get('issued', 0)}\n"
                           f"Отклонены: {counts.get('rejected', 0)}\nПобед сегодня: {today}\n"
                           f"Завершённых гонок: {events}")
@@ -987,6 +1060,7 @@ async def process_message(message: dict):
     if random.random() >= get_win_chance():
         return
 
+    prize_type = random.choice(("bear", "heart"))
     with db_connect() as conn:
         # Serialize real-win inserts so simultaneous messages cannot exceed the daily cap.
         conn.execute("SELECT pg_advisory_xact_lock(735192846)")
@@ -995,36 +1069,37 @@ async def process_message(message: dict):
             return
         row = conn.execute("""
             INSERT INTO wins
-                (telegram_user_id, username, first_name, chat_id, chat_title, message_id, is_test)
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+                (telegram_user_id, username, first_name, chat_id, chat_title, message_id, is_test, prize_type)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
         """, (
             user["id"], user.get("username"), user.get("first_name"),
-            chat["id"], chat.get("title"), message["message_id"], is_test
+            chat["id"], chat.get("title"), message["message_id"], is_test, prize_type
         )).fetchone()
         win_id = row["id"]
 
     display = user_label(user)
     custom = get_custom_win_message()
     if custom:
-        personalized_text, personalized_entities = personalize_win_message(custom, user)
+        personalized_text, personalized_entities = prepare_custom_win_message(custom, user, prize_type)
         personalized_entities = add_selected_custom_emoji_entities(
             personalized_text,
             personalized_entities,
             {
                 "🎉": "5208541126583136130",
-                "🧸": "5280598054901145762",
+                "🧸": "5280598054901145762" if prize_type == "bear" else "5283228279988309088",
                 "💝": "5283228279988309088",
             },
         )
-        await send_bear_photo(
-            chat["id"], personalized_text, personalized_entities,
+        await send_prize_message(
+            chat["id"], prize_type, personalized_text, personalized_entities,
             reply_to_message_id=message["message_id"]
         )
     else:
+        prize_line = "Тебе выпал Мишка 🧸!" if prize_type == "bear" else "Тебе выпало Сердце 💝!"
         announcement = (
             f"🎉 Поздравляем, {display}!\n"
-            "Тебе выпал Мишка 🧸! Администратор свяжется с тобой для выдачи подарка 💝."
+            f"{prize_line} Администратор свяжется с тобой для выдачи подарка."
         )
         emoji_entities = []
         for emoji, emoji_id in (
@@ -1040,15 +1115,15 @@ async def process_message(message: dict):
                     "length": len(emoji.encode("utf-16-le")) // 2,
                     "custom_emoji_id": emoji_id,
                 })
-        await send_bear_photo(
-            chat["id"], announcement, emoji_entities,
+        await send_prize_message(
+            chat["id"], prize_type, announcement, emoji_entities,
             reply_to_message_id=message["message_id"]
         )
 
     # Личное уведомление победителю возможно только если он ранее запускал бота.
     await safe_tg("sendMessage", {
             "chat_id": user["id"],
-            "text": f"🎉 Поздравляем! Ты выиграл Мишку в чате {chat.get('title') or GROUP_CHAT_USERNAME}.\n"
+            "text": f"🎉 Поздравляем! Ты выиграл {prize_name(prize_type)} в чате {chat.get('title') or GROUP_CHAT_USERNAME}.\n"
                     "Администратор проверит заявку и выдаст подарок."
         })
 
@@ -1059,8 +1134,9 @@ async def process_message(message: dict):
         ]]
     }
     admin_caption = (
-        f"{'🧪 ТЕСТОВАЯ ЗАЯВКА — ПОДАРОК НЕ ВЫДАЁТСЯ' if is_test else '🎁 Новая заявка на выдачу Мишки'}\n"
+        f"{'🧪 ТЕСТОВАЯ ЗАЯВКА — ПОДАРОК НЕ ВЫДАЁТСЯ' if is_test else '🎁 Новая заявка на выдачу ' + prize_name(prize_type, 'genitive')}\n"
         f"Заявка №{win_id}\n"
+        f"Приз: {prize_name(prize_type)} {prize_emoji(prize_type)}\n"
         f"Победитель: {display}\n"
         f"Чат: {chat.get('title') or chat_username}\n"
         f"Сообщение: {message['message_id']}\n"
@@ -1068,7 +1144,7 @@ async def process_message(message: dict):
     )
     recipients = [TENANT_OWNER_ID.get()] if TENANT_OWNER_ID.get() is not None else list(ADMIN_IDS)
     for admin_id in recipients:
-        await send_bear_photo(admin_id, admin_caption, keyboard=keyboard)
+        await send_prize_message(admin_id, prize_type, admin_caption, keyboard=keyboard)
 
 async def show_stats(chat_id: int):
     with db_connect() as conn:
@@ -1140,7 +1216,7 @@ async def process_callback(callback: dict):
 
     with db_connect() as conn:
         row = conn.execute(
-            "SELECT id, status, telegram_user_id, is_test FROM wins WHERE id=%s FOR UPDATE",
+            "SELECT id, status, telegram_user_id, is_test, prize_type FROM wins WHERE id=%s FOR UPDATE",
             (win_id,)
         ).fetchone()
         if row and row["status"] == "pending":
@@ -1163,7 +1239,7 @@ async def process_callback(callback: dict):
             ]]}
             await safe_tg("sendMessage", {
                 "chat_id": row["telegram_user_id"],
-                "text": "🎁 Твоя заявка на Мишку одобрена! Администратор скоро выдаст подарок."
+                "text": f"🎁 Твоя заявка на {prize_name(row['prize_type'])} одобрена! Администратор скоро выдаст подарок."
             })
     elif changed:
         answer = f"{'Тестовая заявка' if row and row['is_test'] else 'Заявка'} №{win_id} отклонена."
