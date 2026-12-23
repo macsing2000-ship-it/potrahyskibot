@@ -1429,34 +1429,43 @@ async def handle_update(update: dict):
             chat_button = {"text": "💬 Наш чат", "url": f"https://t.me/{GROUP_CHAT_USERNAME}"}
             stars_button = {"text": "⭐ Дешёвые звёзды", "url": AD_BUTTON_URL}
             if owned:
-                intro = (
-                    f"👋 Привет! Твоё зеркало @{owned['username']} уже подключено.\n\n"
-                    "Если захочешь отказаться от него, можешь полностью удалить его кнопкой ниже."
+                menu_text = (
+                    f"🤖 Твоё зеркало @{owned['username']} уже подключено. "
+                    "Здесь можно управлять им или удалить."
                 )
                 buttons = [
                     [{"text": "🗑 Отменить и удалить зеркало", "callback_data": "mirror:cancel"}],
                     [chat_button],
                     [stars_button],
                 ]
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": menu_text, "reply_markup": {"inline_keyboard": buttons}})
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "👋 Привет! Твоё зеркало уже готово к работе."})
             else:
                 price = mirror_platform.get_price()
-                intro = (
-                    f"👋 Привет! Я бот для розыгрыша подарков в чате @{GROUP_CHAT_USERNAME}.\n\n"
-                    "Общайся в чате — возможно, именно тебе улыбнётся удача! 🍀\n\n"
-                    "📌 Хочешь создать собственное зеркало?\n\n"
-                    "<blockquote expandable>У зеркала будет отдельное управление и свои настройки. "
-                    "Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\n\n"
-                    f"Стоимость создания: {price} ⭐."
-                )
+                menu_text = "📌 Хочешь создать собственное зеркало?"
                 buttons = [
                     [{"text": f"🟢 Создать своего бота — {price} ⭐",
                       "callback_data": "mirror:buy", "style": "success"}],
                     [chat_button],
                     [stars_button],
                 ]
-            await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                "text": intro, "parse_mode": "HTML", "reply_markup": {"inline_keyboard": buttons}})
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": menu_text, "reply_markup": {"inline_keyboard": buttons}})
+                intro = (
+                    f"🤖 Привет! Я бот для розыгрыша подарков в чате @{GROUP_CHAT_USERNAME}.\n\n"
+                    "Общайся в чате — возможно, именно тебе улыбнётся удача! 🍀\n\n"
+                    "----------------------------------------\n\n"
+                    "📌 Хочешь создать собственное зеркало?\n\n"
+                    "<blockquote expandable>У зеркала будет отдельное управление и свои настройки. "
+                    "Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\n\n"
+                    f"Стоимость создания: {price} ⭐."
+                )
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": intro, "parse_mode": "HTML"})
             return
+
     if TENANT_SCHEMA.get() and message.get("chat", {}).get("type") in ("group", "supergroup"):
         if text_value and text_value.split()[0].split("@")[0] == "/connect":
             try:
