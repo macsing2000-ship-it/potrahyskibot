@@ -1429,8 +1429,8 @@ async def handle_update(update: dict):
             chat_button = {"text": "💬 Наш чат", "url": f"https://t.me/{GROUP_CHAT_USERNAME}"}
             stars_button = {"text": "⭐ Дешёвые звёзды", "url": AD_BUTTON_URL}
             if owned:
-                menu_text = (
-                    f"🤖 Твоё зеркало @{owned['username']} уже подключено. "
+                intro = (
+                    f"🤖 Твоё зеркало @{owned['username']} уже подключено.\\n\\n"
                     "Здесь можно управлять им или удалить."
                 )
                 buttons = [
@@ -1439,9 +1439,7 @@ async def handle_update(update: dict):
                     [stars_button],
                 ]
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": menu_text, "reply_markup": {"inline_keyboard": buttons}})
-                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": "👋 Привет! Твоё зеркало уже готово к работе."})
+                    "text": intro, "reply_markup": {"inline_keyboard": buttons}})
             else:
                 price = mirror_platform.get_price()
                 buttons = [
