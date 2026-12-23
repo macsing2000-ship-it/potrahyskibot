@@ -215,8 +215,8 @@ async def send_prize_photo(chat_id: int, image_path: Path, filename: str, fallba
             payload = {"chat_id": chat_id, "text": caption}
             if caption_entities:
                 payload["entities"] = caption_entities
-            if keyboard:
-                payload["reply_markup"] = keyboard
+            # The inline keyboard is already attached to the photo above.
+            # Keep it there only once; this text is a continuation for long captions.
             if photo_message and photo_message.get("message_id"):
                 payload["reply_parameters"] = {"message_id": photo_message["message_id"]}
             elif reply_to_message_id:
