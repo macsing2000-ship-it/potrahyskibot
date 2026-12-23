@@ -309,10 +309,10 @@ def prepare_custom_win_message(custom: dict, user: dict, prize_type: str):
         for old, new in (
             ("Тебе выпал Мишка", "Тебе выпало Сердце"),
             ("Тебе выпала Мишка", "Тебе выпало Сердце"),
+            ("Мишкой", "Сердцем"),
+            ("Мишке", "Сердцу"),
             ("Мишку", "Сердце"),
             ("Мишка", "Сердце"),
-            ("Мишке", "Сердцу"),
-            ("Мишкой", "Сердцем"),
             ("🧸", "💝"),
         ):
             text_value, entities = replace_text_preserving_entities(text_value, entities, old, new)
@@ -835,7 +835,7 @@ async def render_admin_panel(chat_id: int, section: str = "main", message_id=Non
             today = daily_real_wins_count(conn)
             events = conn.execute("SELECT COUNT(*) AS n FROM star_battle_events WHERE status='finished'").fetchone()["n"]
         counts = {r["status"]: int(r["n"]) for r in rows}
-        texts["stats"] = (f"📊 СТАТИСТИКА\nЗаявок на Мишку: {total}\nОжидают: {counts.get('pending', 0)}\n"
+        texts["stats"] = (f"📊 СТАТИСТИКА\nЗаявок на подарки: {total}\nОжидают: {counts.get('pending', 0)}\n"
                           f"Одобрены: {counts.get('approved', 0)}\nВыданы: {counts.get('issued', 0)}\n"
                           f"Отклонены: {counts.get('rejected', 0)}\nПобед сегодня: {today}\n"
                           f"Завершённых гонок: {events}")
@@ -1134,7 +1134,7 @@ async def process_message(message: dict):
         ]]
     }
     admin_caption = (
-        f"{'🧪 ТЕСТОВАЯ ЗАЯВКА — ПОДАРОК НЕ ВЫДАЁТСЯ' if is_test else f'🎁 Новая заявка на выдачу {prize_name(prize_type, \"genitive\")}'}\n"
+        f"{'🧪 ТЕСТОВАЯ ЗАЯВКА — ПОДАРОК НЕ ВЫДАЁТСЯ' if is_test else '🎁 Новая заявка на выдачу ' + prize_name(prize_type, 'genitive')}\n"
         f"Заявка №{win_id}\n"
         f"Приз: {prize_name(prize_type)} {prize_emoji(prize_type)}\n"
         f"Победитель: {display}\n"
