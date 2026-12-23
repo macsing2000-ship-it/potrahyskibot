@@ -647,8 +647,7 @@ async def process_star_battle_message(message: dict, paid_stars: int):
         previous_text = ('❌ Ты потерял лидерство. Тебя перебили!' if previous_user_id != int(user['id']) else '⏱ Ты обновил лидерство новым сообщением. Следи за таймером под последним сообщением.')
         await safe_tg('editMessageText', {'chat_id': chat_id, 'message_id': previous_status_message_id, 'text': previous_text})
     seconds = get_star_battle_config()['timer_seconds']
-    status = await safe_tg('sendMessage', {'chat_id': chat_id, 'reply_parameters': {'message_id': message['message_id']}, 'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'})
-    if status:
+    status = await safe_tg('sendMessage', {'chat_id': chat_id, 'reply_parameters': {'message_id': message['message_id']}, 'text': f'⚡ Ты лидер! До конца таймера: {seconds // 60}:{seconds % 60:02d}'})    if status:
         with db_connect() as conn:
             conn.execute('UPDATE star_battle_entries SET status_message_id=%s, status_bucket=%s WHERE event_id=%s AND message_id=%s',
                          (status['message_id'], (seconds + 9) // 10, event['id'], message['message_id']))
@@ -1170,6 +1169,43 @@ async def show_stats(chat_id: int):
         )
     })
 
+async def update_win_admin_status_message(message: dict, status_label: str):
+    """Update the saved status in the admin's original prize-request notification."""
+    caption = message.get("caption")
+    text_value = message.get("text")
+    current = caption if caption is not None else text_value
+    if not current:
+        return
+    entities_key = "caption_entities" if caption is not None else "entities"
+    entities = message.get(entities_key) or []
+    updated = current
+    for old_status in ("ожидает решения", "одобрено", "отклонено", "выдано"):
+        old = f"Статус: {old_status}"
+        if old in updated:
+            updated, entities = replace_text_preserving_entities(
+                updated, entities, old, f"Статус: {status_label}"
+            )
+            break
+    else:
+        log.warning("Could not find status text in admin prize notification")
+        return
+
+    payload = {
+        "chat_id": message["chat"]["id"],
+        "message_id": message["message_id"],
+    }
+    if caption is not None:
+        payload["caption"] = updated
+        if entities:
+            payload["caption_entities"] = entities
+        await safe_tg("editMessageCaption", payload)
+    else:
+        payload["text"] = updated
+        if entities:
+            payload["entities"] = entities
+        await safe_tg("editMessageText", payload)
+
+
 async def process_callback(callback: dict):
     data = callback.get("data", "")
     actor = callback.get("from") or {}
@@ -1206,6 +1242,8 @@ async def process_callback(callback: dict):
         else:
             answer = f"Заявка №{win_id} не найдена, уже выдана или является тестовой."
         callback_message = callback.get("message") or {}
+        if row and callback_message.get("chat") and callback_message.get("message_id"):
+            await update_win_admin_status_message(callback_message, "выдано")
         if callback_message.get("chat") and callback_message.get("message_id"):
             await safe_tg("editMessageReplyMarkup", {
                 "chat_id": callback_message["chat"]["id"],
@@ -1254,6 +1292,10 @@ async def process_callback(callback: dict):
         next_keyboard = None
 
     callback_message = callback.get("message") or {}
+    if changed and callback_message.get("chat") and callback_message.get("message_id"):
+        await update_win_admin_status_message(
+            callback_message, "одобрено" if status == "approved" else "отклонено"
+        )
     if next_keyboard is not None and callback_message.get("chat") and callback_message.get("message_id"):
         await safe_tg("editMessageReplyMarkup", {
             "chat_id": callback_message["chat"]["id"],
@@ -1297,8 +1339,7 @@ async def process_private_command(message: dict):
                 with db_connect() as conn:
                     conn.execute("DELETE FROM admin_sessions WHERE admin_id=%s", (admin_id,))
                 await safe_tg("sendMessage", {
-                    "chat_id": chat_id, "text": final_text,
-                    "entities": entities,
+                    "chat_id": chat_id, "text": final_text,                    "entities": entities,
                     "reply_markup": {"inline_keyboard": [[
                         {"text": "🚀 Опубликовать в чате", "callback_data": "panel:announcement:publish"},
                         {"text": "✖️ Отменить", "callback_data": "panel:announcement:cancel"}
@@ -1800,4 +1841,3 @@ async def mirror_telegram_webhook(bot_id: str, request: Request):
         return JSONResponse({"ok": True})
     finally:
         mirror_platform.reset_context(tokens)
-
