@@ -1444,7 +1444,7 @@ async def handle_update(update: dict):
                     "text": "👋 Привет! Твоё зеркало уже готово к работе."})
             else:
                 price = mirror_platform.get_price()
-                menu_text = "📌 Хочешь создать собственное зеркало?"
+                menu_text = "‎"  # Invisible spacer: keeps the inline buttons in a separate message above the welcome text.
                 buttons = [
                     [{"text": f"🟢 Создать своего бота — {price} ⭐",
                       "callback_data": "mirror:buy", "style": "success"}],
