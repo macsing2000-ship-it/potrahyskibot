@@ -1422,7 +1422,7 @@ async def handle_update(update: dict):
             except Exception as exc:
                 log.exception("Mirror bot registration failed")
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\\nПроверь токен в @BotFather и пришли его ещё раз."})
+                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\nПроверь токен в @BotFather и пришли его ещё раз."})
             return
         if text_value.startswith("/start"):
             owned = mirror_platform.find_owner_bot(user_id)
@@ -1430,7 +1430,7 @@ async def handle_update(update: dict):
             stars_button = {"text": "⭐ Дешёвые звёзды", "url": AD_BUTTON_URL}
             if owned:
                 intro = (
-                    f"🤖 Твоё зеркало @{owned['username']} уже подключено.\\n\\n"
+                    f"🤖 Твоё зеркало @{owned['username']} уже подключено.\n\n"
                     "Здесь можно управлять им или удалить."
                 )
                 buttons = [
@@ -1449,12 +1449,12 @@ async def handle_update(update: dict):
                     [stars_button],
                 ]
                 intro = (
-                    f"🤖 Привет! Я бот для розыгрыша подарков в чате @{GROUP_CHAT_USERNAME}.\\n\\n"
-                    "Общайся в чате — возможно, именно тебе улыбнётся удача! 🍀\\n\\n"
-                    "----------------------------------------\\n\\n"
-                    "📌 Хочешь создать собственное зеркало?\\n\\n"
+                    f"🤖 Привет! Я бот для розыгрыша подарков в чате @{GROUP_CHAT_USERNAME}.\n\n"
+                    "Общайся в чате — возможно, именно тебе улыбнётся удача! 🍀\n\n"
+                    "----------------------------------------\n\n"
+                    "📌 Хочешь создать собственное зеркало?\n\n"
                     "<blockquote expandable>У зеркала будет отдельное управление и свои настройки. "
-                    "Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\\n\\n"
+                    "Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\n\n"
                     f"Стоимость создания: {price} ⭐."
                 )
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
