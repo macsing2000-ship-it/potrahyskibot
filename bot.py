@@ -41,7 +41,7 @@ ADMIN_IDS = {
 DEFAULT_WIN_CHANCE = float(os.getenv("WIN_CHANCE", "0.01"))
 DEFAULT_DAILY_WIN_LIMIT = 5
 BEAR_IMAGE = Path(__file__).with_name("bear.png")
-HEART_IMAGE = Path(__file__).with_name("heart.png")
+HEART_IMAGE = Path(__file__).with_name("heart.jpg")
 if not 0 <= DEFAULT_WIN_CHANCE <= 1:
     raise RuntimeError("WIN_CHANCE must be between 0 and 1")
 
