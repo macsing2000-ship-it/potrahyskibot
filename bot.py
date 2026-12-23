@@ -244,7 +244,8 @@ async def send_custom_emoji_pack_previews(chat_id: int):
                 marker = "⭐"
                 fallback = sticker.get("emoji") or ""
                 offset = len((text_value + prefix).encode("utf-16-le")) // 2
-                text_value += prefix + marker + (f"  {fallback}" if fallback else "") + "\n"
+                emoji_id = sticker["custom_emoji_id"]
+                text_value += prefix + marker + f"  ID: {emoji_id}" + (f"  {fallback}" if fallback else "") + "\n"
                 entities.append({
                     "type": "custom_emoji",
                     "offset": offset,
