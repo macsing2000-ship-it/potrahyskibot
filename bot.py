@@ -210,16 +210,20 @@ async def send_prize_photo(chat_id: int, image_path: Path, filename: str, fallba
                 result = {"description": response.text[:1000]}
             if response.status_code >= 400 or not result.get("ok"):
                 raise RuntimeError(f"Telegram sendPhoto failed ({response.status_code}): {result}")
+        photo_message = result.get("result")
         if caption and len(caption) > 1024:
             payload = {"chat_id": chat_id, "text": caption}
             if caption_entities:
                 payload["entities"] = caption_entities
             if keyboard:
                 payload["reply_markup"] = keyboard
-            if reply_to_message_id:
+            if photo_message and photo_message.get("message_id"):
+                payload["reply_parameters"] = {"message_id": photo_message["message_id"]}
+            elif reply_to_message_id:
                 payload["reply_parameters"] = {"message_id": reply_to_message_id}
-            return await safe_tg("sendMessage", payload)
-        return result.get("result")
+            await safe_tg("sendMessage", payload)
+        # Return the photo message: callers use its ID to pin the actual prize image.
+        return photo_message
     except Exception:
         log.exception("Could not send prize image %s to chat %s", filename, chat_id)
         fallback = {"chat_id": chat_id, "text": caption or fallback_emoji}
@@ -1270,8 +1274,24 @@ async def process_callback(callback: dict):
 
     parts = data.split(":")
     if len(parts) != 3 or parts[0] != "win" or parts[1] not in ("approve", "reject", "issued"):
+        await safe_tg("answerCallbackQuery", {
+            "callback_query_id": callback["id"],
+            "text": "Неизвестное действие. Открой заявку заново.",
+            "show_alert": True
+        })
         return
-    action, win_id = parts[1], int(parts[2])
+    try:
+        win_id = int(parts[2])
+        if win_id <= 0:
+            raise ValueError("win_id must be positive")
+    except (TypeError, ValueError):
+        await safe_tg("answerCallbackQuery", {
+            "callback_query_id": callback["id"],
+            "text": "Некорректный номер заявки.",
+            "show_alert": True
+        })
+        return
+    action = parts[1]
 
     if action == "issued":
         with db_connect() as conn:
