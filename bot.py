@@ -41,6 +41,7 @@ ADMIN_IDS = {
 DEFAULT_WIN_CHANCE = float(os.getenv("WIN_CHANCE", "0.01"))
 DEFAULT_DAILY_WIN_LIMIT = 5
 BEAR_IMAGE = Path(__file__).with_name("bear.png")
+HEART_IMAGE = Path(__file__).with_name("heart.png")
 if not 0 <= DEFAULT_WIN_CHANCE <= 1:
     raise RuntimeError("WIN_CHANCE must be between 0 and 1")
 
@@ -170,11 +171,12 @@ async def send_admins(text: str, keyboard=None):
         await safe_tg("sendMessage", payload)
 
 
-async def send_bear_photo(chat_id: int, caption: str = "", caption_entities=None, keyboard=None, reply_to_message_id=None):
-    """Send the bundled mascot image, preserving Telegram formatting/custom emoji entities."""
-    if not BEAR_IMAGE.exists():
-        log.error("Bear image is missing: %s", BEAR_IMAGE)
-        return await safe_tg("sendMessage", {"chat_id": chat_id, "text": caption or "🧸"})
+async def send_prize_photo(chat_id: int, image_path: Path, filename: str, fallback_emoji: str,
+                           caption: str = "", caption_entities=None, keyboard=None, reply_to_message_id=None):
+    """Send a bundled prize image while preserving Telegram formatting and inline buttons."""
+    if not image_path.exists():
+        log.error("Prize image is missing: %s", image_path)
+        return await safe_tg("sendMessage", {"chat_id": chat_id, "text": caption or fallback_emoji})
 
     data = {"chat_id": str(chat_id)}
     if caption and len(caption) <= 1024:
@@ -189,17 +191,16 @@ async def send_bear_photo(chat_id: int, caption: str = "", caption_entities=None
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             photo_api = "https://api.telegram.org/bot" + TENANT_TOKEN.get() if TENANT_TOKEN.get() else API
-            with BEAR_IMAGE.open("rb") as image_file:
+            with image_path.open("rb") as image_file:
                 response = await client.post(
                     f"{photo_api}/sendPhoto",
                     data=data,
-                    files={"photo": ("bear.png", image_file, "image/png")},
+                    files={"photo": (filename, image_file, "image/jpeg" if image_path.suffix.lower() in (".jpg", ".jpeg") else "image/png")},
                 )
             response.raise_for_status()
             result = response.json()
             if not result.get("ok"):
                 raise RuntimeError(f"Telegram sendPhoto failed: {result}")
-        # Telegram captions are limited to 1024 characters. Send longer text separately.
         if caption and len(caption) > 1024:
             payload = {"chat_id": chat_id, "text": caption}
             if caption_entities:
@@ -207,25 +208,29 @@ async def send_bear_photo(chat_id: int, caption: str = "", caption_entities=None
             await safe_tg("sendMessage", payload)
         return result.get("result")
     except Exception:
-        log.exception("Could not send bear image to chat %s", chat_id)
-        return await safe_tg("sendMessage", {"chat_id": chat_id, "text": caption or "🧸"})
+        log.exception("Could not send prize image %s to chat %s", filename, chat_id)
+        return await safe_tg("sendMessage", {"chat_id": chat_id, "text": caption or fallback_emoji})
+
+
+async def send_bear_photo(chat_id: int, caption: str = "", caption_entities=None, keyboard=None, reply_to_message_id=None):
+    return await send_prize_photo(
+        chat_id, BEAR_IMAGE, "bear.png", "🧸",
+        caption, caption_entities, keyboard, reply_to_message_id
+    )
+
+
+async def send_heart_photo(chat_id: int, caption: str = "", caption_entities=None, keyboard=None, reply_to_message_id=None):
+    return await send_prize_photo(
+        chat_id, HEART_IMAGE, "heart.jpg", "💝",
+        caption, caption_entities, keyboard, reply_to_message_id
+    )
 
 
 async def send_prize_message(chat_id: int, prize_type: str, caption: str = "", caption_entities=None,
                              keyboard=None, reply_to_message_id=None):
-    """Use the bear artwork for Bear wins; Heart wins use the matching Premium Emoji in text."""
-    if prize_type == "bear":
-        return await send_bear_photo(
-            chat_id, caption, caption_entities, keyboard, reply_to_message_id
-        )
-    payload = {"chat_id": chat_id, "text": caption}
-    if caption_entities:
-        payload["entities"] = caption_entities
-    if keyboard:
-        payload["reply_markup"] = keyboard
-    if reply_to_message_id:
-        payload["reply_parameters"] = {"message_id": reply_to_message_id}
-    return await safe_tg("sendMessage", payload)
+    """Send the matching Teddy Bear or Heart artwork with the winner announcement."""
+    sender = send_heart_photo if prize_type == "heart" else send_bear_photo
+    return await sender(chat_id, caption, caption_entities, keyboard, reply_to_message_id)
 
 
 async def send_custom_emoji_pack_previews(chat_id: int):
