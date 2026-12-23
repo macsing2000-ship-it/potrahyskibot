@@ -988,10 +988,24 @@ async def process_message(message: dict):
     else:
         announcement = (
             f"🎉 Поздравляем, {display}!\n"
-            "Тебе выпал Мишка! Администратор свяжется с тобой для выдачи подарка."
+            "Тебе выпал Мишка 🧸! Администратор свяжется с тобой для выдачи подарка 💝."
         )
+        emoji_entities = []
+        for emoji, emoji_id in (
+            ("🎉", "5208541126583136130"),
+            ("🧸", "5280598054901145762"),
+            ("💝", "5283228279988309088"),
+        ):
+            position = announcement.find(emoji)
+            if position >= 0:
+                emoji_entities.append({
+                    "type": "custom_emoji",
+                    "offset": len(announcement[:position].encode("utf-16-le")) // 2,
+                    "length": len(emoji.encode("utf-16-le")) // 2,
+                    "custom_emoji_id": emoji_id,
+                })
         await send_bear_photo(
-            chat["id"], announcement,
+            chat["id"], announcement, emoji_entities,
             reply_to_message_id=message["message_id"]
         )
 
@@ -1504,13 +1518,14 @@ async def handle_update(update: dict):
                     [stars_button],
                 ]
                 intro = (
-                    f"🤖 Привет! Я бот для розыгрыша подарков в чате @{GROUP_CHAT_USERNAME}.\n\n"
-                    "Общайся в чате — возможно, именно тебе улыбнётся удача! 🍀\n\n"
-                    "----------------------------------------\n\n"
-                    "📌 Хочешь создать собственное зеркало?\n\n"
-                    "<blockquote expandable>У зеркала будет отдельное управление и свои настройки. "
-                    "Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\n\n"
-                    f"Стоимость создания: {price} ⭐."
+                    f'<tg-emoji emoji-id="5255850874248399164">🐶</tg-emoji> Привет! Я бот для розыгрыша подарков в чате @{GROUP_CHAT_USERNAME}.\n\n'
+                    'Общайся в чате — возможно, именно тебе улыбнётся удача! '
+                    '<tg-emoji emoji-id="5195111279244619776">🍀</tg-emoji>\n\n'
+                    '----------------------------------------\n\n'
+                    '📌 Хочешь создать собственное зеркало?\n\n'
+                    '<blockquote expandable>У зеркала будет отдельное управление и свои настройки. '
+                    'Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\n\n'
+                    f'Стоимость создания: {price} <tg-emoji emoji-id="5388742170318499884">⭐</tg-emoji>.'
                 )
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": intro, "parse_mode": "HTML",
