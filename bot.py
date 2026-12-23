@@ -1444,26 +1444,24 @@ async def handle_update(update: dict):
                     "text": "👋 Привет! Твоё зеркало уже готово к работе."})
             else:
                 price = mirror_platform.get_price()
-                menu_text = "‎"  # Invisible spacer: keeps the inline buttons in a separate message above the welcome text.
                 buttons = [
                     [{"text": f"🟢 Создать своего бота — {price} ⭐",
                       "callback_data": "mirror:buy", "style": "success"}],
                     [chat_button],
                     [stars_button],
                 ]
-                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": menu_text, "reply_markup": {"inline_keyboard": buttons}})
                 intro = (
-                    f"🤖 Привет! Я бот для розыгрыша подарков в чате @{GROUP_CHAT_USERNAME}.\n\n"
-                    "Общайся в чате — возможно, именно тебе улыбнётся удача! 🍀\n\n"
-                    "----------------------------------------\n\n"
-                    "📌 Хочешь создать собственное зеркало?\n\n"
+                    f"🤖 Привет! Я бот для розыгрыша подарков в чате @{GROUP_CHAT_USERNAME}.\\n\\n"
+                    "Общайся в чате — возможно, именно тебе улыбнётся удача! 🍀\\n\\n"
+                    "----------------------------------------\\n\\n"
+                    "📌 Хочешь создать собственное зеркало?\\n\\n"
                     "<blockquote expandable>У зеркала будет отдельное управление и свои настройки. "
-                    "Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\n\n"
+                    "Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\\n\\n"
                     f"Стоимость создания: {price} ⭐."
                 )
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": intro, "parse_mode": "HTML"})
+                    "text": intro, "parse_mode": "HTML",
+                    "reply_markup": {"inline_keyboard": buttons}})
             return
 
     if TENANT_SCHEMA.get() and message.get("chat", {}).get("type") in ("group", "supergroup"):
