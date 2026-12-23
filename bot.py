@@ -176,7 +176,14 @@ async def send_prize_photo(chat_id: int, image_path: Path, filename: str, fallba
     """Send a bundled prize image while preserving Telegram formatting and inline buttons."""
     if not image_path.exists():
         log.error("Prize image is missing: %s", image_path)
-        return await safe_tg("sendMessage", {"chat_id": chat_id, "text": caption or fallback_emoji})
+        fallback = {"chat_id": chat_id, "text": caption or fallback_emoji}
+        if caption_entities:
+            fallback["entities"] = caption_entities
+        if keyboard:
+            fallback["reply_markup"] = keyboard
+        if reply_to_message_id:
+            fallback["reply_parameters"] = {"message_id": reply_to_message_id}
+        return await safe_tg("sendMessage", fallback)
 
     data = {"chat_id": str(chat_id)}
     if caption and len(caption) <= 1024:
@@ -197,19 +204,32 @@ async def send_prize_photo(chat_id: int, image_path: Path, filename: str, fallba
                     data=data,
                     files={"photo": (filename, image_file, "image/jpeg" if image_path.suffix.lower() in (".jpg", ".jpeg") else "image/png")},
                 )
-            response.raise_for_status()
-            result = response.json()
-            if not result.get("ok"):
-                raise RuntimeError(f"Telegram sendPhoto failed: {result}")
+            try:
+                result = response.json()
+            except Exception:
+                result = {"description": response.text[:1000]}
+            if response.status_code >= 400 or not result.get("ok"):
+                raise RuntimeError(f"Telegram sendPhoto failed ({response.status_code}): {result}")
         if caption and len(caption) > 1024:
             payload = {"chat_id": chat_id, "text": caption}
             if caption_entities:
                 payload["entities"] = caption_entities
-            await safe_tg("sendMessage", payload)
+            if keyboard:
+                payload["reply_markup"] = keyboard
+            if reply_to_message_id:
+                payload["reply_parameters"] = {"message_id": reply_to_message_id}
+            return await safe_tg("sendMessage", payload)
         return result.get("result")
     except Exception:
         log.exception("Could not send prize image %s to chat %s", filename, chat_id)
-        return await safe_tg("sendMessage", {"chat_id": chat_id, "text": caption or fallback_emoji})
+        fallback = {"chat_id": chat_id, "text": caption or fallback_emoji}
+        if caption_entities:
+            fallback["entities"] = caption_entities
+        if keyboard:
+            fallback["reply_markup"] = keyboard
+        if reply_to_message_id:
+            fallback["reply_parameters"] = {"message_id": reply_to_message_id}
+        return await safe_tg("sendMessage", fallback)
 
 
 async def send_bear_photo(chat_id: int, caption: str = "", caption_entities=None, keyboard=None, reply_to_message_id=None):
@@ -562,9 +582,18 @@ def allow_raffle_message(message: dict) -> bool:
 
 
 async def pin_chat_message(chat_id: int, message_id: int):
-    await safe_tg("pinChatMessage", {
+    """Pin the exact announcement and report failures instead of silently ignoring them."""
+    result = await safe_tg("pinChatMessage", {
         "chat_id": chat_id, "message_id": message_id, "disable_notification": True
     })
+    if result is not None:
+        return True
+    await send_admins(
+        f"⚠️ Не удалось закрепить сообщение о победе. Чат ID: {chat_id}, "
+        f"сообщение ID: {message_id}. Проверь, что бот администратор и имеет право "
+        "«Закреплять сообщения»."
+    )
+    return False
 
 
 async def start_star_battle(chat_id: int | None = None):
@@ -1094,10 +1123,12 @@ async def process_message(message: dict):
                 "🎉": "5208541126583136130",
                 "🧸": "5280598054901145762" if prize_type == "bear" else "5283228279988309088",
                 "💝": "5283228279988309088",
+                "⭐": "5388742170318499884",
             },
         )
-        await send_prize_message(
+        winner_message = await send_prize_message(
             chat["id"], prize_type, personalized_text, personalized_entities,
+            keyboard={"inline_keyboard": [[{"text": "Дешёвые звёзды", "url": AD_BUTTON_URL}]]},
             reply_to_message_id=message["message_id"]
         )
     else:
@@ -1120,9 +1151,18 @@ async def process_message(message: dict):
                     "length": len(emoji.encode("utf-16-le")) // 2,
                     "custom_emoji_id": emoji_id,
                 })
-        await send_prize_message(
+        winner_message = await send_prize_message(
             chat["id"], prize_type, announcement, emoji_entities,
+            keyboard={"inline_keyboard": [[{"text": "Дешёвые звёзды", "url": AD_BUTTON_URL}]]},
             reply_to_message_id=message["message_id"]
+        )
+
+    # Закрепляем именно сообщение объявления о победе, а не исходное сообщение участника.
+    if winner_message and winner_message.get("message_id"):
+        await pin_chat_message(int(chat["id"]), int(winner_message["message_id"]))
+    else:
+        await send_admins(
+            f"⚠️ Бот не смог отправить объявление о победе в чат {chat.get('title') or chat['id']}."
         )
 
     # Личное уведомление победителю возможно только если он ранее запускал бота.
@@ -1147,9 +1187,15 @@ async def process_message(message: dict):
         f"Сообщение: {message['message_id']}\n"
         "Статус: ожидает решения"
     )
+    admin_caption_entities = add_selected_custom_emoji_entities(
+        admin_caption, [],
+        {"🧸": "5280598054901145762", "💝": "5283228279988309088"}
+    )
     recipients = [TENANT_OWNER_ID.get()] if TENANT_OWNER_ID.get() is not None else list(ADMIN_IDS)
     for admin_id in recipients:
-        await send_prize_message(admin_id, prize_type, admin_caption, keyboard=keyboard)
+        await send_prize_message(
+            admin_id, prize_type, admin_caption, admin_caption_entities, keyboard=keyboard
+        )
 
 async def show_stats(chat_id: int):
     with db_connect() as conn:
