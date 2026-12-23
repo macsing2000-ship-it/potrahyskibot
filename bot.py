@@ -237,14 +237,14 @@ async def send_custom_emoji_pack_previews(chat_id: int):
         # Keep each message short and attach one custom_emoji entity to each numbered marker.
         for start in range(0, len(stickers), 24):
             chunk = stickers[start:start + 24]
-            text_value = f"Набор: {sticker_set.get('title') or pack_name}\\n"
+            text_value = f"Набор: {sticker_set.get('title') or pack_name}\n"
             entities = []
             for index, sticker in enumerate(chunk, start=start + 1):
                 prefix = f"{index:02d} "
                 marker = "⭐"
                 fallback = sticker.get("emoji") or ""
                 offset = len((text_value + prefix).encode("utf-16-le")) // 2
-                text_value += prefix + marker + (f"  {fallback}" if fallback else "") + "\\n"
+                text_value += prefix + marker + (f"  {fallback}" if fallback else "") + "\n"
                 entities.append({
                     "type": "custom_emoji",
                     "offset": offset,
@@ -1476,7 +1476,7 @@ async def handle_update(update: dict):
             except Exception as exc:
                 log.exception("Mirror bot registration failed")
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\\nПроверь токен в @BotFather и пришли его ещё раз."})
+                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\nПроверь токен в @BotFather и пришли его ещё раз."})
             return
         if text_value.startswith("/start"):
             owned = mirror_platform.find_owner_bot(user_id)
@@ -1587,7 +1587,8 @@ async def startup():
     admin_commands = [
         {"command": "start", "description": "Открыть меню администратора"},
         {"command": "panel", "description": "Открыть панель управления"},
-        {"command": "mirrorprice", "description": "Изменить цену зеркала (админ)"}
+        {"command": "mirrorprice", "description": "Изменить цену зеркала (админ)"},
+        {"command": "emojipreview", "description": "Показать Premium Emoji из наборов"}
     ]
     for admin_id in ADMIN_IDS:
         await safe_tg("setMyCommands", {
