@@ -1138,7 +1138,7 @@ async def process_panel_callback(callback: dict):
         if not ad:
             answer = "Рекламный текст ещё не задан."
         else:
-            keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL}]]}
+            keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success"}]]}
             payload = {"chat_id": chat_id, "text": ad.get("text", ""), "reply_markup": keyboard}
             if ad.get("entities"):
                 payload["entities"] = ad["entities"]
@@ -1259,7 +1259,7 @@ async def process_message(message: dict):
         )
         winner_message = await send_prize_message(
             chat["id"], prize_type, personalized_text, personalized_entities,
-            keyboard={"inline_keyboard": [[{"text": "Дешёвые звёзды", "url": AD_BUTTON_URL}]]},
+            keyboard={"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success"}]]},
             reply_to_message_id=message["message_id"]
         )
     else:
@@ -1284,7 +1284,7 @@ async def process_message(message: dict):
                 })
         winner_message = await send_prize_message(
             chat["id"], prize_type, announcement, emoji_entities,
-            keyboard={"inline_keyboard": [[{"text": "Дешёвые звёзды", "url": AD_BUTTON_URL}]]},
+            keyboard={"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success"}]]},
             reply_to_message_id=message["message_id"]
         )
 
@@ -1709,7 +1709,7 @@ async def process_private_command(message: dict):
         if not ad:
             await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Рекламный текст ещё не задан. Используй /setad."})
         else:
-            keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL}]]}
+            keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success"}]]}
             payload = {"chat_id": chat_id, "text": ad.get("text", ""), "reply_markup": keyboard}
             if ad.get("entities"):
                 payload["entities"] = ad["entities"]
