@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/star-battle-antispam-admin-panel
+      - fix/svist-giveaway-flow
   pull_request:
     branches:
       - main
