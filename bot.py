@@ -301,6 +301,13 @@ async def run_admin_test_win(message: dict):
     custom = get_custom_win_message()
     if custom:
         announcement, entities = prepare_custom_win_message(custom, admin, prize_type)
+        test_prefix = "🧪 ТЕСТОВАЯ ПОБЕДА\\n"
+        prefix_units = len(test_prefix.encode("utf-16-le")) // 2
+        announcement = test_prefix + announcement
+        entities = [
+            {**entity, "offset": int(entity.get("offset", 0)) + prefix_units}
+            for entity in entities
+        ]
         entities = add_selected_custom_emoji_entities(
             announcement, entities,
             {
