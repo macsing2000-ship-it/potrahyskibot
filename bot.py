@@ -261,6 +261,114 @@ async def send_prize_message(chat_id: int, prize_type: str, caption: str = "", c
     return await sender(chat_id, caption, caption_entities, keyboard, reply_to_message_id)
 
 
+async def run_admin_test_win(message: dict):
+    """Run a clearly marked, non-redeemable test through the real prize-message flow."""
+    admin = message.get("from") or {}
+    admin_id = int(admin.get("id", 0))
+    command_chat_id = int((message.get("chat") or {}).get("id", 0))
+    if not is_admin(admin_id):
+        return
+
+    if TENANT_SCHEMA.get():
+        with db_connect() as conn:
+            linked = conn.execute("SELECT chat_id FROM tenant_chat LIMIT 1").fetchone()
+        group_id = int(linked["chat_id"]) if linked else None
+    else:
+        saved_chat = get_setting("group_chat_id") or {}
+        group_id = int(saved_chat.get("id", 0)) if saved_chat.get("id") else None
+
+    if not group_id:
+        await safe_tg("sendMessage", {
+            "chat_id": command_chat_id,
+            "text": "⚠️ Не нашёл подключённый чат. Сначала убедись, что бот видит сообщения в группе, затем повтори /testwin."
+        })
+        return
+
+    chat_info = await safe_tg("getChat", {"chat_id": group_id}) or {}
+    chat_title = chat_info.get("title") or chat_info.get("username") or str(group_id)
+    prize_type = random.choice(("bear", "heart"))
+    display = user_label(admin)
+    with db_connect() as conn:
+        row = conn.execute("""
+            INSERT INTO wins
+                (telegram_user_id, username, first_name, chat_id, chat_title, message_id, is_test, prize_type)
+            VALUES (%s, %s, %s, %s, %s, 0, TRUE, %s)
+            RETURNING id
+        """, (admin_id, admin.get("username"), admin.get("first_name"),
+              group_id, chat_title, prize_type)).fetchone()
+        win_id = int(row["id"])
+
+    custom = get_custom_win_message()
+    if custom:
+        announcement, entities = prepare_custom_win_message(custom, admin, prize_type)
+        test_prefix = "🧪 ТЕСТОВАЯ ПОБЕДА\\n"
+        prefix_units = len(test_prefix.encode("utf-16-le")) // 2
+        announcement = test_prefix + announcement
+        entities = [
+            {**entity, "offset": int(entity.get("offset", 0)) + prefix_units}
+            for entity in entities
+        ]
+        entities = add_selected_custom_emoji_entities(
+            announcement, entities,
+            {
+                "🎉": "5208541126583136130",
+                "🧸": "5280598054901145762" if prize_type == "bear" else "5283228279988309088",
+                "💝": "5283228279988309088",
+                "⭐": "5388742170318499884",
+            },
+        )
+    else:
+        prize_line = "Тебе выпал Мишка 🧸!" if prize_type == "bear" else "Тебе выпало Сердце 💝!"
+        announcement = (
+            f"🧪 ТЕСТОВАЯ ПОБЕДА\n🎉 Поздравляем, {display}!\n"
+            f"{prize_line} Это проверка бота — реальный подарок не выдаётся."
+        )
+        entities = add_selected_custom_emoji_entities(
+            announcement, [],
+            {"🎉": "5208541126583136130", "🧸": "5280598054901145762",
+             "💝": "5283228279988309088"},
+        )
+
+    winner_message = await send_prize_message(
+        group_id, prize_type, announcement, entities,
+        keyboard={"inline_keyboard": [[{"text": "Дешёвые звёзды", "url": AD_BUTTON_URL}]]}
+    )
+    group_photo_ok = bool(winner_message and winner_message.get("photo"))
+    if group_photo_ok and winner_message.get("message_id"):
+        await pin_chat_message(group_id, int(winner_message["message_id"]))
+
+    keyboard = {"inline_keyboard": [[
+        {"text": "✅ Одобрить", "callback_data": f"win:approve:{win_id}"},
+        {"text": "❌ Отклонить", "callback_data": f"win:reject:{win_id}"}
+    ]]}
+    admin_caption = (
+        "🧪 ТЕСТОВАЯ ЗАЯВКА — РЕАЛЬНЫЙ ПОДАРОК НЕ ВЫДАЁТСЯ\n"
+        f"Заявка №{win_id}\nПриз: {prize_name(prize_type)} {prize_emoji(prize_type)}\n"
+        f"Победитель: {display}\nЧат: {chat_title}\nСтатус: ожидает решения"
+    )
+    admin_entities = add_selected_custom_emoji_entities(
+        admin_caption, [],
+        {"🧸": "5280598054901145762", "💝": "5283228279988309088"}
+    )
+    recipients = [TENANT_OWNER_ID.get()] if TENANT_OWNER_ID.get() is not None else list(ADMIN_IDS)
+    admin_photo_ok = True
+    for recipient in recipients:
+        notice = await send_prize_message(
+            int(recipient), prize_type, admin_caption, admin_entities, keyboard=keyboard
+        )
+        admin_photo_ok = admin_photo_ok and bool(notice and notice.get("photo"))
+
+    result_lines = [
+        f"🧪 Тестовая заявка №{win_id} создана.",
+        f"Победное фото в группе: {'отправлено' if group_photo_ok else 'НЕ ПОЛУЧЕНО'}",
+        f"Фото заявки администратору: {'отправлено' if admin_photo_ok else 'НЕ ПОЛУЧЕНО'}",
+        "Проверь кнопки одобрения/отклонения. Одобрение тестовой заявки не выдаёт подарок."
+    ]
+    if not group_photo_ok or not admin_photo_ok:
+        result_lines.append("⚠️ Telegram не вернул фотографию в одном из сообщений. Проверь журнал Render.")
+    await safe_tg("sendMessage", {"chat_id": command_chat_id, "text": "\n".join(result_lines)})
+
+
 async def send_custom_emoji_pack_previews(chat_id: int):
     """Send numbered previews of the supplied Premium Emoji packs to the main bot admin."""
     pack_names = (
@@ -1516,6 +1624,9 @@ async def process_private_command(message: dict):
         return
 
     command = text_value.split()[0].split("@")[0] if text_value else ""
+    if command == "/testwin":
+        await run_admin_test_win(message)
+        return
     if command == "/emojipreview":
         await send_custom_emoji_pack_previews(chat_id)
         return
