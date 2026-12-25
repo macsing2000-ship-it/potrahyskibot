@@ -33,7 +33,7 @@ WEBHOOK_URL = (os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or "
 GROUP_CHAT_USERNAME = os.getenv("GROUP_CHAT_USERNAME", "RollVSchat").strip().lstrip("@").lower()
 CHANNEL_USERNAME = os.getenv("CHANNEL_USERNAME", "RollVS").strip().lstrip("@").lower()
 AD_BUTTON_URL = "https://t.me/StFlow_bot?start=_tgr_4CwjyisxNDky"
-AD_BUTTON_TEXT = os.getenv("AD_BUTTON_TEXT", "⭐ Купить звёзды")
+AD_BUTTON_TEXT = os.getenv("AD_BUTTON_TEXT", "Дешёвые звёзды")
 ADMIN_IDS = {
     int(x.strip()) for x in os.getenv("ADMIN_IDS", "5258510791").split(",")
     if x.strip()
@@ -331,7 +331,7 @@ async def run_admin_test_win(message: dict):
 
     winner_message = await send_prize_message(
         group_id, prize_type, announcement, entities,
-        keyboard={"inline_keyboard": [[{"text": "Дешёвые звёзды", "url": AD_BUTTON_URL}]]}
+        keyboard={"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success", "icon_custom_emoji_id": "5388742170318499884"}]]}
     )
     group_photo_ok = bool(winner_message and winner_message.get("photo"))
     if group_photo_ok and winner_message.get("message_id"):
@@ -615,7 +615,7 @@ async def send_ad_comment(message: dict):
     if not ad or not ad.get("text", "").strip():
         log.info("Channel post detected, but ad text is not configured")
         return True
-    keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL}]]}
+    keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success", "icon_custom_emoji_id": "5388742170318499884"}]]}
     payload = {
         "chat_id": message["chat"]["id"],
         "text": ad.get("text", ""),
@@ -1138,7 +1138,7 @@ async def process_panel_callback(callback: dict):
         if not ad:
             answer = "Рекламный текст ещё не задан."
         else:
-            keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL}]]}
+            keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success", "icon_custom_emoji_id": "5388742170318499884"}]]}
             payload = {"chat_id": chat_id, "text": ad.get("text", ""), "reply_markup": keyboard}
             if ad.get("entities"):
                 payload["entities"] = ad["entities"]
@@ -1259,7 +1259,7 @@ async def process_message(message: dict):
         )
         winner_message = await send_prize_message(
             chat["id"], prize_type, personalized_text, personalized_entities,
-            keyboard={"inline_keyboard": [[{"text": "Дешёвые звёзды", "url": AD_BUTTON_URL}]]},
+            keyboard={"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success", "icon_custom_emoji_id": "5388742170318499884"}]]},
             reply_to_message_id=message["message_id"]
         )
     else:
@@ -1284,7 +1284,7 @@ async def process_message(message: dict):
                 })
         winner_message = await send_prize_message(
             chat["id"], prize_type, announcement, emoji_entities,
-            keyboard={"inline_keyboard": [[{"text": "Дешёвые звёзды", "url": AD_BUTTON_URL}]]},
+            keyboard={"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success", "icon_custom_emoji_id": "5388742170318499884"}]]},
             reply_to_message_id=message["message_id"]
         )
 
@@ -1709,7 +1709,7 @@ async def process_private_command(message: dict):
         if not ad:
             await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Рекламный текст ещё не задан. Используй /setad."})
         else:
-            keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL}]]}
+            keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success", "icon_custom_emoji_id": "5388742170318499884"}]]}
             payload = {"chat_id": chat_id, "text": ad.get("text", ""), "reply_markup": keyboard}
             if ad.get("entities"):
                 payload["entities"] = ad["entities"]
@@ -1851,7 +1851,7 @@ async def handle_update(update: dict):
         if text_value.startswith("/start"):
             owned = mirror_platform.find_owner_bot(user_id)
             chat_button = {"text": "💬 Наш чат", "url": f"https://t.me/{GROUP_CHAT_USERNAME}"}
-            stars_button = {"text": "⭐ Дешёвые звёзды", "url": AD_BUTTON_URL}
+            stars_button = {"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success", "icon_custom_emoji_id": "5388742170318499884"}
             if owned:
                 intro = (
                     f"🤖 Твоё зеркало @{owned['username']} уже подключено.\n\n"
@@ -1868,7 +1868,7 @@ async def handle_update(update: dict):
                 price = mirror_platform.get_price()
                 buttons = [
                     [{"text": f"🟢 Создать своего бота — {price} ⭐",
-                      "callback_data": "mirror:buy", "style": "success"}],
+                      "callback_data": "mirror:buy", "style": "success", "icon_custom_emoji_id": "5388742170318499884"}],
                     [chat_button],
                     [stars_button],
                 ]
