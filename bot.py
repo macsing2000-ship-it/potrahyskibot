@@ -224,8 +224,12 @@ async def send_prize_photo(chat_id: int, image_path: Path, filename: str, fallba
             await safe_tg("sendMessage", payload)
         # Return the photo message: callers use its ID to pin the actual prize image.
         return photo_message
-    except Exception:
+    except Exception as exc:
         log.exception("Could not send prize image %s to chat %s", filename, chat_id)
+        await send_admins(
+            f"⚠️ Telegram не принял изображение приза {filename} для чата {chat_id}. "
+            f"Причина: {str(exc)[:500]}"
+        )
         fallback = {"chat_id": chat_id, "text": caption or fallback_emoji}
         if caption_entities:
             fallback["entities"] = caption_entities
@@ -334,6 +338,21 @@ def replace_text_preserving_entities(text_value: str, entities: list, old: str, 
 
 def prepare_custom_win_message(custom: dict, user: dict, prize_type: str):
     text_value, entities = personalize_win_message(custom, user)
+
+    # The StFlow promotion is now a real inline button. Remove the old
+    # manually typed "⭐ дешёвые звёзды — тут" line from saved templates.
+    for line in text_value.splitlines():
+        if "дешёвые звёзды" in line.casefold():
+            text_value, entities = replace_text_preserving_entities(
+                text_value, entities, line, ""
+            )
+    # Collapse excess blank lines created when the legacy promo line is removed.
+    while "\\n\\n\\n" in text_value:
+        text_value, entities = replace_text_preserving_entities(
+            text_value, entities, "\\n\\n\\n", "\\n\\n"
+        )
+    entities = [item for item in entities if int(item.get("length", 0)) > 0]
+
     if prize_type == "heart":
         for old, new in (
             ("Тебе выпал Мишка", "Тебе выпало Сердце"),
