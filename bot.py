@@ -347,9 +347,9 @@ def prepare_custom_win_message(custom: dict, user: dict, prize_type: str):
                 text_value, entities, line, ""
             )
     # Collapse excess blank lines created when the legacy promo line is removed.
-    while "\\n\\n\\n" in text_value:
+    while "\n\n\n" in text_value:
         text_value, entities = replace_text_preserving_entities(
-            text_value, entities, "\\n\\n\\n", "\\n\\n"
+            text_value, entities, "\n\n\n", "\n\n"
         )
     entities = [item for item in entities if int(item.get("length", 0)) > 0]
 
