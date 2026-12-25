@@ -331,7 +331,7 @@ async def run_admin_test_win(message: dict):
 
     winner_message = await send_prize_message(
         group_id, prize_type, announcement, entities,
-        keyboard={"inline_keyboard": [[{"text": "Дешёвые звёзды", "url": AD_BUTTON_URL}]]}
+        keyboard={"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success"}]]}
     )
     group_photo_ok = bool(winner_message and winner_message.get("photo"))
     if group_photo_ok and winner_message.get("message_id"):
@@ -615,7 +615,7 @@ async def send_ad_comment(message: dict):
     if not ad or not ad.get("text", "").strip():
         log.info("Channel post detected, but ad text is not configured")
         return True
-    keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL}]]}
+    keyboard = {"inline_keyboard": [[{"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success"}]]}
     payload = {
         "chat_id": message["chat"]["id"],
         "text": ad.get("text", ""),
@@ -1851,7 +1851,7 @@ async def handle_update(update: dict):
         if text_value.startswith("/start"):
             owned = mirror_platform.find_owner_bot(user_id)
             chat_button = {"text": "💬 Наш чат", "url": f"https://t.me/{GROUP_CHAT_USERNAME}"}
-            stars_button = {"text": "⭐ Дешёвые звёзды", "url": AD_BUTTON_URL}
+            stars_button = {"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success"}
             if owned:
                 intro = (
                     f"🤖 Твоё зеркало @{owned['username']} уже подключено.\n\n"
