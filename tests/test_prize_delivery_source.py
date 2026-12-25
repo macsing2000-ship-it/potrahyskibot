@@ -67,6 +67,27 @@ class PrizeDeliverySourceTests(unittest.TestCase):
         self.assertIn("admin_caption_entities", source)
         self.assertIn("await send_prize_message(", source)
 
+    def test_admin_testwin_is_private_command_and_uses_test_flag(self):
+        helper = self.function_source("run_admin_test_win")
+        private = self.function_source("process_private_command")
+        self.assertIn('if not is_admin(admin_id):', helper)
+        self.assertIn('if command == "/testwin":', private)
+        self.assertIn('TRUE, %s)', helper)
+        self.assertIn('is_test', helper)
+        self.assertIn('🧪 ТЕСТОВАЯ ЗАЯВКА', helper)
+        self.assertIn('🧪 ТЕСТОВАЯ ПОБЕДА', helper)
+
+    def test_testwin_uses_same_prize_sender_and_does_not_issue_real_gift(self):
+        helper = self.function_source("run_admin_test_win")
+        callback = self.function_source("process_callback")
+        self.assertIn('await send_prize_message(', helper)
+        self.assertIn('await pin_chat_message(', helper)
+        self.assertIn('win:approve:', helper)
+        self.assertIn('win:reject:', helper)
+        self.assertIn('if row["is_test"]:', callback)
+        self.assertIn('Реальный подарок не выдаётся.', callback)
+        self.assertIn("AND is_test=FALSE", callback)
+
     def test_pin_failure_notifies_admins(self):
         source = self.function_source("pin_chat_message")
         self.assertIn('safe_tg("pinChatMessage"', source)
