@@ -48,6 +48,12 @@ class PrizeDeliverySourceTests(unittest.TestCase):
         )[0]
         self.assertNotIn('payload["reply_markup"] = keyboard', long_caption)
 
+    def test_saved_win_template_removes_legacy_text_promo(self):
+        source = self.function_source("prepare_custom_win_message")
+        self.assertIn('"дешёвые звёзды" in line.casefold()', source)
+        self.assertIn('replace_text_preserving_entities(', source)
+        self.assertIn('entities = [item for item in entities if int(item.get("length", 0)) > 0]', source)
+
     def test_winner_announcement_has_stflow_button_and_pins_photo(self):
         source = self.function_source("process_message")
         self.assertIn('"url": AD_BUTTON_URL', source)
