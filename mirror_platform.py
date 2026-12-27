@@ -277,10 +277,14 @@ async def delete_mirror(owner_id: int):
     finally:
         tenant_schema.reset(tenant)
 
+    # Do not destroy tenant data while Telegram may still be delivering updates.
+    # A failed deleteWebhook leaves the mirror intact so deletion can be retried safely.
     try:
         await telegram(token, "deleteWebhook", {"drop_pending_updates": True})
-    except Exception:
-        log.warning("Could not remove webhook for mirror bot_id=%s", row["bot_id"])
+    except Exception as exc:
+        log.warning("Mirror webhook removal failed for bot_id=%s (%s)",
+                    row["bot_id"], type(exc).__name__)
+        raise RuntimeError("Не удалось отключить webhook зеркала. Данные сохранены; повтори удаление позже.") from None
     for item in chats:
         try:
             await telegram(token, "leaveChat", {"chat_id": int(item["chat_id"])})
