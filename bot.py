@@ -1649,25 +1649,36 @@ async def process_private_command(message: dict):
         with mirror_platform.db() as conn:
             conn.execute("SET search_path TO public")
             payment = conn.execute(
-                "SELECT owner_id,status FROM mirror_payments WHERE telegram_charge_id=%s FOR UPDATE",
+                """UPDATE mirror_payments SET status='refunding'
+                   WHERE telegram_charge_id=%s AND status='paid'
+                   RETURNING owner_id""",
                 (charge_id,)
             ).fetchone()
+            existing = None if payment else conn.execute(
+                "SELECT status FROM mirror_payments WHERE telegram_charge_id=%s", (charge_id,)
+            ).fetchone()
         if not payment:
-            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Платёж с таким Telegram charge ID не найден."})
-            return
-        if payment["status"] == "refunded":
-            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Этот платёж уже отмечен как возвращённый."})
+            if not existing:
+                answer = "Платёж с таким Telegram charge ID не найден."
+            elif existing["status"] == "refunded":
+                answer = "Этот платёж уже отмечен как возвращённый."
+            else:
+                answer = "По этому платежу уже выполняется или требует проверки возврат."
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": answer})
             return
         refunded = await safe_tg("refundStarPayment", {
             "user_id": int(payment["owner_id"]),
             "telegram_payment_charge_id": charge_id
         })
-        if not refunded:
-            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Telegram не подтвердил возврат. Статус платежа не изменён; проверь charge ID и повтори позже."})
-            return
         with mirror_platform.db() as conn:
             conn.execute("SET search_path TO public")
-            conn.execute("UPDATE mirror_payments SET status='refunded' WHERE telegram_charge_id=%s", (charge_id,))
+            conn.execute(
+                "UPDATE mirror_payments SET status=%s WHERE telegram_charge_id=%s AND status='refunding'",
+                ("refunded" if refunded else "paid", charge_id)
+            )
+        if not refunded:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Telegram не подтвердил возврат. Платёж возвращён в статус ожидания; проверь charge ID и повтори позже."})
+            return
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": f"✅ Возврат {charge_id} подтверждён Telegram."})
         return
     if command == "/mirrorprice":
