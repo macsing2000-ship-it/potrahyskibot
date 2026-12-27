@@ -50,6 +50,14 @@ class MirrorPaymentValidationTests(unittest.TestCase):
             )
         )
 
+
+    def test_rejects_extra_payload_fields(self):
+        self.assertFalse(
+            mirror_platform.validate_mirror_payment(
+                "mirror_create:12345:50:extra", 12345, "XTR", 50
+            )
+        )
+
     def test_rejects_non_positive_invoice_price(self):
         self.assertFalse(
             mirror_platform.validate_mirror_payment(
