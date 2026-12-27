@@ -1812,8 +1812,9 @@ async def handle_update(update: dict):
                 await safe_tg("sendMessage", {"chat_id": actor_id,
                     "text": f"🗑 Зеркало @{row['username']} полностью удалено. Все его данные удалены, бот отключён от подключённых групп. Создать новое можно через /start."})
             except Exception as exc:
-                log.exception("Mirror deletion failed for owner %s", actor_id)
-                await safe_tg("sendMessage", {"chat_id": actor_id, "text": f"Не удалось удалить зеркало: {str(exc)[:250]}. Обратись к администратору."})
+                log.error("Mirror deletion failed for owner %s (%s)", actor_id, type(exc).__name__)
+                await safe_tg("sendMessage", {"chat_id": actor_id,
+                    "text": "Не удалось полностью удалить зеркало. Данные не следует считать удалёнными; обратись к администратору для проверки."})
             return
         await process_callback(callback)
         return
@@ -1858,10 +1859,14 @@ async def handle_update(update: dict):
         state = mirror_platform.get_state(user_id)
         if state and state["state"] == "await_bot_token":
             # Delete the incoming secret before making any network/API calls with it.
-            await safe_tg("deleteMessage", {
+            deleted = await safe_tg("deleteMessage", {
                 "chat_id": message["chat"]["id"],
                 "message_id": message["message_id"]
             })
+            if not deleted:
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "Не удалось безопасно удалить сообщение с токеном, поэтому я не буду его обрабатывать. Удали сообщение вручную, отзови этот токен через @BotFather и пришли новый после повторного запуска подключения."})
+                return
             if not text_value:
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": "Не вижу токен в сообщении. Пришли токен из @BotFather одним текстовым сообщением."})
