@@ -3,6 +3,8 @@ name: Python validation
 on:
   push:
     branches:
+      - main
+      - "productize/**"
       - feature/star-battle-antispam-admin-panel
       - fix/svist-giveaway-flow
   pull_request:
