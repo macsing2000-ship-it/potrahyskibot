@@ -2284,7 +2284,7 @@ async def handle_update(update: dict):
                         "reply_markup": {"inline_keyboard": [
                             [{"text": f"Оформить подписку — {monthly_price} ⭐ / 30 дней", "url": sub_link}],
                             [{"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}]
-                        ]]}})
+                        ]}})
             except Exception as exc:
                 # Never log or echo exception text: HTTP client errors may contain the bot token URL.
                 log.error("Mirror bot registration failed for owner %s (%s)", user_id, type(exc).__name__)
