@@ -4,6 +4,7 @@ import json
 import hmac
 import random
 import logging
+import time
 from contextvars import ContextVar
 from pathlib import Path
 from contextlib import contextmanager
@@ -1932,6 +1933,85 @@ async def handle_update(update: dict):
             return
     if message.get("successful_payment") and TENANT_SCHEMA.get() is None:
         payment = message["successful_payment"]
+        invoice_payload = payment.get("invoice_payload", "")
+        if mirror_platform.validate_subscription_payment(
+            invoice_payload, user_id, payment.get("currency", ""), payment.get("total_amount", 0)
+        ):
+            charge_id = payment.get("telegram_payment_charge_id")
+            expires_unix = payment.get("subscription_expiration_date")
+            if not payment.get("is_recurring") or not expires_unix or not charge_id:
+                log.error("Subscription payment missing recurring metadata (owner=%s)", user_id)
+                with mirror_platform.db() as conn:
+                    conn.execute("SET search_path TO public")
+                    conn.execute(
+                        """INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars,status,payment_type)
+                           VALUES(%s,%s,%s,%s,'needs_review','subscription')
+                           ON CONFLICT(telegram_charge_id) DO NOTHING""",
+                        (user_id, charge_id or f"missing-{user_id}-{int(time.time())}",
+                         payment.get("provider_payment_charge_id"), int(payment.get("total_amount", 0)))
+                    )
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "Платёж получен, но Telegram не передал данные подписки. Напиши /paysupport — мы проверим оплату вручную."})
+                return
+            duplicate = False
+            is_first = bool(payment.get("is_first_recurring"))
+            expiry = int(expires_unix)
+            _, owner_value, price_value = invoice_payload.split(":")
+            price = int(price_value)
+            with mirror_platform.db() as conn:
+                conn.execute("SET search_path TO public")
+                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 81472531))", (str(user_id),))
+                inserted = conn.execute(
+                    """INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars,status,payment_type)
+                       VALUES(%s,%s,%s,%s,'paid','subscription')
+                       ON CONFLICT(telegram_charge_id) DO NOTHING RETURNING id""",
+                    (user_id, charge_id, payment.get("provider_payment_charge_id"), int(payment["total_amount"]))
+                ).fetchone()
+                if inserted:
+                    conn.execute(
+                        """INSERT INTO mirror_subscriptions(owner_id,invoice_payload,telegram_charge_id,status,expires_at,price_stars)
+                           VALUES(%s,%s,%s,'active',to_timestamp(%s),%s)
+                           ON CONFLICT(owner_id) DO UPDATE SET
+                             invoice_payload=EXCLUDED.invoice_payload,
+                             telegram_charge_id=CASE WHEN %s THEN EXCLUDED.telegram_charge_id
+                                                     ELSE mirror_subscriptions.telegram_charge_id END,
+                             status='active',
+                             expires_at=GREATEST(mirror_subscriptions.expires_at,EXCLUDED.expires_at),
+                             price_stars=EXCLUDED.price_stars,
+                             notice_sent_at=NULL, updated_at=NOW()""",
+                        (user_id, invoice_payload, charge_id, expiry, price, is_first)
+                    )
+                    existing_bot = conn.execute(
+                        "SELECT id FROM mirror_bots WHERE owner_id=%s AND status='active' LIMIT 1",
+                        (user_id,)
+                    ).fetchone()
+                    onboarding = conn.execute(
+                        "SELECT state FROM mirror_onboarding WHERE owner_id=%s", (user_id,)
+                    ).fetchone()
+                    if not existing_bot and not onboarding:
+                        conn.execute(
+                            """INSERT INTO mirror_onboarding(owner_id,state,payload)
+                               VALUES(%s,'await_bot_token','{}'::jsonb)
+                               ON CONFLICT(owner_id) DO UPDATE SET state='await_bot_token',
+                               payload='{}'::jsonb,updated_at=NOW()""",
+                            (user_id,)
+                        )
+                else:
+                    duplicate = True
+            if duplicate:
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "Этот платёж за подписку уже был обработан."})
+                return
+            existing_bot = mirror_platform.find_owner_bot(user_id)
+            if existing_bot:
+                start_mirror_timer(existing_bot)
+                expiry_text = __import__("datetime").datetime.fromtimestamp(expiry).strftime("%d.%m.%Y")
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": f"✅ Подписка продлена до {expiry_text}. Зеркало @{existing_bot['username']} снова доступно."})
+            else:
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "⭐ Подписка активирована! Теперь пришли токен своего бота из @BotFather одним сообщением. Я проверю его и подключу зеркало. Сообщение с токеном будет удалено."})
+            return
         if not mirror_platform.validate_mirror_payment(
             payment.get("invoice_payload", ""), user_id,
             payment.get("currency", ""), payment.get("total_amount", 0)
