@@ -2000,6 +2000,19 @@ async def handle_update(update: dict):
             if task and not task.done():
                 task.cancel()
             try:
+                sub = mirror_platform.get_subscription(actor_id)
+                if sub and sub["status"] != "canceled" and sub["expires_at"].timestamp() > time.time():
+                    canceled = await safe_tg("editUserStarSubscription", {
+                        "user_id": actor_id,
+                        "telegram_payment_charge_id": sub["telegram_charge_id"],
+                        "is_canceled": True
+                    })
+                    if not canceled:
+                        raise RuntimeError("Не удалось отключить автопродление подписки. Удаление остановлено.")
+                    with mirror_platform.db() as conn:
+                        conn.execute("SET search_path TO public")
+                        conn.execute("UPDATE mirror_subscriptions SET status='canceled',updated_at=NOW() WHERE owner_id=%s",
+                                     (actor_id,))
                 await mirror_platform.delete_mirror(actor_id)
                 await safe_tg("sendMessage", {"chat_id": actor_id,
                     "text": f"🗑 Зеркало @{row['username']} полностью удалено. Все его данные удалены, бот отключён от подключённых групп. Создать новое можно через /start."})
