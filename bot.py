@@ -2267,14 +2267,24 @@ async def handle_update(update: dict):
                 info, schema = await mirror_platform.register_bot(user_id, text_value)
                 mirror_platform.clear_state(user_id)
                 mirror_row = mirror_platform.find_bot(int(info["id"]))
-                sub_link = await mirror_platform.create_subscription_invoice(BOT_TOKEN, user_id)
-                monthly_price = mirror_platform.get_subscription_price()
-                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": f"✅ Бот @{info.get('username')} подключён!\n\nОстался последний шаг — оформить подписку: {monthly_price} ⭐ за 30 дней. Автопродление можно отменить в любой момент. После оплаты откроется подключение группы.",
-                    "reply_markup": {"inline_keyboard": [
-                        [{"text": f"Оформить подписку — {monthly_price} ⭐ / 30 дней", "url": sub_link}],
-                        [{"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}]
-                    ]}})
+                if mirror_platform.subscription_has_access(user_id):
+                    start_mirror_timer(mirror_row)
+                    sub = mirror_platform.get_subscription(user_id)
+                    expiry_text = sub["expires_at"].strftime("%d.%m.%Y")
+                    await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                        "text": f"✅ Бот @{info.get('username')} подключён! Твоя подписка уже действует до {expiry_text}. Можешь подключать группу.",
+                        "reply_markup": {"inline_keyboard": [[
+                            {"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}
+                        ]]}})
+                else:
+                    sub_link = await mirror_platform.create_subscription_invoice(BOT_TOKEN, user_id)
+                    monthly_price = mirror_platform.get_subscription_price()
+                    await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                        "text": f"✅ Бот @{info.get('username')} подключён!\n\nОстался последний шаг — оформить подписку: {monthly_price} ⭐ за 30 дней. Автопродление можно отменить в любой момент. После оплаты откроется подключение группы.",
+                        "reply_markup": {"inline_keyboard": [
+                            [{"text": f"Оформить подписку — {monthly_price} ⭐ / 30 дней", "url": sub_link}],
+                            [{"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}]
+                        ]]}})
             except Exception as exc:
                 # Never log or echo exception text: HTTP client errors may contain the bot token URL.
                 log.error("Mirror bot registration failed for owner %s (%s)", user_id, type(exc).__name__)
