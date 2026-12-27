@@ -2161,11 +2161,24 @@ async def handle_update(update: dict):
             chat_button = {"text": "💬 Наш чат", "url": f"https://t.me/{GROUP_CHAT_USERNAME}"}
             stars_button = {"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success", "icon_custom_emoji_id": "5388742170318499884"}
             if owned:
-                intro = (
-                    f"🤖 Твоё зеркало @{owned['username']} уже подключено.\n\n"
-                    "Здесь можно управлять им или удалить."
-                )
+                sub = mirror_platform.get_subscription(user_id)
+                has_access = mirror_platform.subscription_has_access(user_id)
+                if has_access:
+                    expiry_text = sub["expires_at"].strftime("%d.%m.%Y")
+                    intro = (
+                        f"🤖 Твоё зеркало @{owned['username']} подключено.\n"
+                        f"📅 Подписка действует до {expiry_text}.\n\n"
+                        "Здесь можно управлять подпиской или удалить зеркало."
+                    )
+                    subscription_label = "⚙️ Управление подпиской"
+                else:
+                    intro = (
+                        f"🤖 Твоё зеркало @{owned['username']} сохранено, но срок подписки закончился.\n\n"
+                        "Оформи подписку, чтобы снова пользоваться зеркалом."
+                    )
+                    subscription_label = "🔄 Возобновить подписку"
                 buttons = [
+                    [{"text": subscription_label, "callback_data": "mirror:subscription"}],
                     [{"text": "🗑 Отменить и удалить зеркало", "callback_data": "mirror:cancel"}],
                     [chat_button],
                     [stars_button],
@@ -2173,9 +2186,9 @@ async def handle_update(update: dict):
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": intro, "reply_markup": {"inline_keyboard": buttons}})
             else:
-                price = mirror_platform.get_price()
+                price = mirror_platform.get_subscription_price()
                 buttons = [
-                    [{"text": f"🟢 Создать своего бота — {price} ⭐",
+                    [{"text": f"🟢 Подключить зеркало — {price} ⭐ / месяц",
                       "callback_data": "mirror:buy", "style": "success", "icon_custom_emoji_id": "5388742170318499884"}],
                     [chat_button],
                     [stars_button],
@@ -2188,7 +2201,7 @@ async def handle_update(update: dict):
                     '📌 Хочешь создать собственное зеркало?\n\n'
                     '<blockquote expandable>У зеркала будет отдельное управление и свои настройки. '
                     'Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\n\n'
-                    f'Стоимость создания: {price} <tg-emoji emoji-id="5388742170318499884">⭐</tg-emoji>.'
+                    f'Стоимость подписки: {price} <tg-emoji emoji-id="5388742170318499884">⭐</tg-emoji> за 30 дней. Автопродление можно отменить в любой момент.'
                 )
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": intro, "parse_mode": "HTML",
