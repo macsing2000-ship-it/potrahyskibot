@@ -2088,7 +2088,8 @@ async def startup():
         {"command": "panel", "description": "Панель управления"}
     ]
     for mirror_row in mirror_platform.list_active_bots():
-        asyncio.create_task(run_mirror_timer(mirror_row))
+        # Track timer tasks so mirror deletion can cancel them deterministically.
+        start_mirror_timer(mirror_row)
         # Keep each mirror's Telegram command menu in sync with the shared app.
         mirror_tokens = mirror_platform.tenant_context(mirror_row)
         try:
