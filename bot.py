@@ -106,6 +106,12 @@ def init_db():
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS payment_support_sessions (
+                user_id BIGINT PRIMARY KEY,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS star_battle_events (
                 id BIGSERIAL PRIMARY KEY, chat_id BIGINT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'active', timer_seconds INTEGER NOT NULL,
@@ -1631,6 +1637,39 @@ async def process_private_command(message: dict):
     if command == "/emojipreview":
         await send_custom_emoji_pack_previews(chat_id)
         return
+    if command == "/refundmirror":
+        if TENANT_SCHEMA.get() is not None or admin_id not in ADMIN_IDS:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "⛔ Эта команда доступна только администратору основного бота."})
+            return
+        parts = text_value.split()
+        if len(parts) != 2:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Формат: /refundmirror TELEGRAM_CHARGE_ID"})
+            return
+        charge_id = parts[1]
+        with mirror_platform.db() as conn:
+            conn.execute("SET search_path TO public")
+            payment = conn.execute(
+                "SELECT owner_id,status FROM mirror_payments WHERE telegram_charge_id=%s FOR UPDATE",
+                (charge_id,)
+            ).fetchone()
+        if not payment:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Платёж с таким Telegram charge ID не найден."})
+            return
+        if payment["status"] == "refunded":
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Этот платёж уже отмечен как возвращённый."})
+            return
+        refunded = await safe_tg("refundStarPayment", {
+            "user_id": int(payment["owner_id"]),
+            "telegram_payment_charge_id": charge_id
+        })
+        if not refunded:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Telegram не подтвердил возврат. Статус платежа не изменён; проверь charge ID и повтори позже."})
+            return
+        with mirror_platform.db() as conn:
+            conn.execute("SET search_path TO public")
+            conn.execute("UPDATE mirror_payments SET status='refunded' WHERE telegram_charge_id=%s", (charge_id,))
+        await safe_tg("sendMessage", {"chat_id": chat_id, "text": f"✅ Возврат {charge_id} подтверждён Telegram."})
+        return
     if command == "/mirrorprice":
         if TENANT_SCHEMA.get() is not None or admin_id not in ADMIN_IDS:
             await safe_tg("sendMessage", {"chat_id": chat_id, "text": "⛔ Эта команда доступна только владельцу основного бота."})
@@ -1824,6 +1863,39 @@ async def handle_update(update: dict):
         return
     user_id = int((message.get("from") or {}).get("id", 0))
     text_value = (message.get("text") or "").strip()
+    if message.get("chat", {}).get("type") == "private" and TENANT_SCHEMA.get() is None:
+        command = text_value.split()[0].split("@")[0] if text_value else ""
+        if command == "/paysupport":
+            with db_connect() as conn:
+                conn.execute("""INSERT INTO payment_support_sessions(user_id) VALUES(%s)
+                    ON CONFLICT(user_id) DO UPDATE SET created_at=NOW()""", (user_id,))
+            await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                "text": "💬 Опиши проблему с оплатой следующим сообщением. Я передам обращение администратору. Для отмены отправь /cancel."})
+            return
+        with db_connect() as conn:
+            support = conn.execute("SELECT user_id FROM payment_support_sessions WHERE user_id=%s", (user_id,)).fetchone()
+            if support:
+                conn.execute("DELETE FROM payment_support_sessions WHERE user_id=%s", (user_id,))
+        if support:
+            if command == "/cancel":
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"], "text": "Обращение отменено."})
+                return
+            sender = message.get("from") or {}
+            label = f"Обращение по оплате от user_id={user_id}"
+            if sender.get("username"):
+                label += f" (@{sender['username']})"
+            delivered = False
+            for admin_id in ADMIN_IDS:
+                notice = await safe_tg("sendMessage", {"chat_id": admin_id, "text": label})
+                copied = await safe_tg("copyMessage", {
+                    "chat_id": admin_id, "from_chat_id": message["chat"]["id"],
+                    "message_id": message["message_id"]
+                })
+                delivered = delivered or bool(notice and copied)
+            await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                "text": "✅ Обращение передано администратору." if delivered else
+                        "Не удалось доставить обращение автоматически. Попробуй позже или отправь /paysupport ещё раз."})
+            return
     if message.get("successful_payment") and TENANT_SCHEMA.get() is None:
         payment = message["successful_payment"]
         if not mirror_platform.validate_mirror_payment(
