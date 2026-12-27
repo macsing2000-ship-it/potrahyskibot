@@ -26,7 +26,11 @@ def cipher():
     return Fernet(ENCRYPTION_KEY.encode())
 
 def encryption_ready() -> bool:
-    return bool(ENCRYPTION_KEY)
+    try:
+        cipher()
+        return True
+    except Exception:
+        return False
 
 def encrypt_token(token: str) -> str:
     return cipher().encrypt(token.encode()).decode()
