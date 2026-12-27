@@ -1,5 +1,6 @@
 import os
 import unittest
+from unittest.mock import patch
 
 # mirror_platform reads DATABASE_URL during import; these tests exercise only
 # its pure payment validator and never open a database connection.
@@ -64,6 +65,15 @@ class MirrorPaymentValidationTests(unittest.TestCase):
                 "mirror_create:12345:0", 12345, "XTR", 0
             )
         )
+
+    def test_encryption_key_must_be_a_valid_fernet_key(self):
+        with patch.object(mirror_platform, "ENCRYPTION_KEY", "not-a-valid-fernet-key"):
+            self.assertFalse(mirror_platform.encryption_ready())
+
+    def test_valid_fernet_key_enables_mirror_creation(self):
+        from cryptography.fernet import Fernet
+        with patch.object(mirror_platform, "ENCRYPTION_KEY", Fernet.generate_key().decode()):
+            self.assertTrue(mirror_platform.encryption_ready())
 
 
 if __name__ == "__main__":
