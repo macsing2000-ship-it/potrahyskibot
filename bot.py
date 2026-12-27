@@ -1679,6 +1679,25 @@ async def process_private_command(message: dict):
                 answer = "По этому платежу уже выполняется или требует проверки возврат."
             await safe_tg("sendMessage", {"chat_id": chat_id, "text": answer})
             return
+        if payment["payment_type"] == "subscription":
+            sub = mirror_platform.get_subscription(int(payment["owner_id"]))
+            if sub and sub["status"] != "canceled":
+                canceled = await safe_tg("editUserStarSubscription", {
+                    "user_id": int(payment["owner_id"]),
+                    "telegram_payment_charge_id": sub["telegram_charge_id"],
+                    "is_canceled": True
+                })
+                if not canceled:
+                    with mirror_platform.db() as conn:
+                        conn.execute("SET search_path TO public")
+                        conn.execute("UPDATE mirror_payments SET status='paid' WHERE telegram_charge_id=%s AND status='refunding'", (charge_id,))
+                    await safe_tg("sendMessage", {"chat_id": chat_id,
+                        "text": "Не удалось отменить автопродление подписки. Возврат не выполнялся, чтобы не оставить активное списание. Попробуй позже."})
+                    return
+                with mirror_platform.db() as conn:
+                    conn.execute("SET search_path TO public")
+                    conn.execute("UPDATE mirror_subscriptions SET status='canceled',updated_at=NOW() WHERE owner_id=%s",
+                                 (int(payment["owner_id"]),))
         refunded = await safe_tg("refundStarPayment", {
             "user_id": int(payment["owner_id"]),
             "telegram_payment_charge_id": charge_id
