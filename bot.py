@@ -2299,10 +2299,9 @@ async def handle_update(update: dict):
                     monthly_price = mirror_platform.get_subscription_price()
                     await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                         "text": f"✅ Бот @{info.get('username')} подключён!\n\nОстался последний шаг — оформить подписку: {monthly_price} ⭐ за 30 дней. Автопродление можно отменить в любой момент. После оплаты откроется подключение группы.",
-                        "reply_markup": {"inline_keyboard": [
-                            [{"text": f"Оформить подписку — {monthly_price} ⭐ / 30 дней", "url": sub_link}],
-                            [{"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}]
-                        ]}})
+                        "reply_markup": {"inline_keyboard": [[
+                            {"text": f"Оформить подписку — {monthly_price} ⭐ / 30 дней", "url": sub_link}
+                        ]]}})
             except Exception as exc:
                 # Never log or echo exception text: HTTP client errors may contain the bot token URL.
                 log.error("Mirror bot registration failed for owner %s (%s)", user_id, type(exc).__name__)
