@@ -298,11 +298,37 @@ async def delete_mirror(owner_id: int):
         log.warning("Mirror webhook removal failed for bot_id=%s (%s)",
                     row["bot_id"], type(exc).__name__)
         raise RuntimeError("Не удалось отключить webhook зеркала. Данные сохранены; повтори удаление позже.") from None
+    failed_chats = []
     for item in chats:
+        chat_id = int(item["chat_id"])
         try:
-            await telegram(token, "leaveChat", {"chat_id": int(item["chat_id"])})
-        except Exception:
-            log.warning("Could not remove mirror bot_id=%s from chat_id=%s", row["bot_id"], item["chat_id"])
+            await telegram(token, "leaveChat", {"chat_id": chat_id})
+        except Exception as leave_exc:
+            # A previous partial attempt may already have removed the bot.
+            try:
+                member = await telegram(token, "getChatMember", {
+                    "chat_id": chat_id, "user_id": int(row["bot_id"])
+                })
+                if member.get("status") not in ("left", "kicked"):
+                    failed_chats.append(chat_id)
+            except Exception:
+                failed_chats.append(chat_id)
+            log.warning("Mirror leaveChat failed for bot_id=%s chat_id=%s (%s)",
+                        row["bot_id"], chat_id, type(leave_exc).__name__)
+    if failed_chats:
+        # Restore delivery so a failed deletion does not leave a registered but inert bot.
+        try:
+            await telegram(token, "setWebhook", {
+                "url": f"{PUBLIC_WEBHOOK_URL}/telegram/mirror/{row['bot_id']}",
+                "secret_token": row["webhook_secret"],
+                "allowed_updates": ["message", "channel_post", "callback_query", "pre_checkout_query"]
+            })
+        except Exception as restore_exc:
+            log.error("Mirror webhook restore failed for bot_id=%s (%s)",
+                      row["bot_id"], type(restore_exc).__name__)
+        raise RuntimeError(
+            "Не удалось вывести бота из всех подключённых групп. Данные сохранены; повтори удаление позже."
+        ) from None
 
     if not re.fullmatch(r"tenant_[a-f0-9]{16}", schema):
         raise RuntimeError("Invalid tenant schema name")
