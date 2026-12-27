@@ -1683,7 +1683,7 @@ async def process_private_command(message: dict):
             conn.execute("SET search_path TO public")
             conn.execute(
                 "UPDATE mirror_payments SET status=%s WHERE telegram_charge_id=%s AND status='refunding'",
-                ("refunded" if refunded else "paid", charge_id)
+                ("refunded" if refunded else "refund_pending", charge_id)
             )
         if not refunded:
             await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Telegram не подтвердил возврат. Платёж возвращён в статус ожидания; проверь charge ID и повтори позже."})
@@ -1890,7 +1890,7 @@ async def handle_update(update: dict):
         return
     user_id = int((message.get("from") or {}).get("id", 0))
     text_value = (message.get("text") or "").strip()
-    if message.get("chat", {}).get("type") == "private" and TENANT_SCHEMA.get() is None:
+    if message.get("chat", {}).get("type") == "private" and TENANT_SCHEMA.get() is None and not message.get("successful_payment"):
         command = text_value.split()[0].split("@")[0] if text_value else ""
         if command == "/paysupport":
             with db_connect() as conn:
@@ -1903,7 +1903,7 @@ async def handle_update(update: dict):
             support = conn.execute("SELECT user_id FROM payment_support_sessions WHERE user_id=%s", (user_id,)).fetchone()
             if support:
                 conn.execute("DELETE FROM payment_support_sessions WHERE user_id=%s", (user_id,))
-        if support:
+        if support and (not text_value.startswith("/") or command == "/cancel"):
             if command == "/cancel":
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"], "text": "Обращение отменено."})
                 return
