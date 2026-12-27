@@ -1844,11 +1844,47 @@ async def handle_update(update: dict):
                     "text": "Создание зеркал пока не включено: администратору нужно добавить MIRROR_TOKEN_ENCRYPTION_KEY в Render. Оплату пока не принимаю."})
                 await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Настройка сервера ещё не завершена."})
                 return
-            link = await mirror_platform.create_invoice(BOT_TOKEN, actor_id)
+            link = await mirror_platform.create_subscription_invoice(BOT_TOKEN, actor_id)
+            monthly_price = mirror_platform.get_subscription_price()
             await safe_tg("sendMessage", {"chat_id": actor_id,
-                "text": f"Оплата создания зеркала: {mirror_platform.get_price()} ⭐.",
-                "reply_markup": {"inline_keyboard": [[{"text": f"Оплатить {mirror_platform.get_price()} ⭐", "url": link}]]}})
+                "text": f"Подписка на зеркало: {monthly_price} ⭐ за 30 дней. Автопродление каждый месяц; отменить можно в любой момент.",
+                "reply_markup": {"inline_keyboard": [[{"text": f"Подключить за {monthly_price} ⭐ / 30 дней", "url": link}]]}})
             await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            return
+        if data == "mirror:subscription" and TENANT_SCHEMA.get() is None:
+            sub = mirror_platform.get_subscription(actor_id)
+            if sub and sub["expires_at"].timestamp() > time.time():
+                expiry_text = sub["expires_at"].strftime("%d.%m.%Y")
+                state_label = "автопродление отключено" if sub["status"] == "canceled" else "автопродление включено"
+                buttons = [[{"text": "Отменить автопродление", "callback_data": "mirror:subscription_cancel"}]] if sub["status"] != "canceled" else []
+                await safe_tg("sendMessage", {"chat_id": actor_id,
+                    "text": f"📅 Подписка действует до {expiry_text}.\nСтатус: {state_label}. Доступ сохранится до окончания оплаченного периода.",
+                    "reply_markup": {"inline_keyboard": buttons}})
+            else:
+                link = await mirror_platform.create_subscription_invoice(BOT_TOKEN, actor_id)
+                price = mirror_platform.get_subscription_price()
+                await safe_tg("sendMessage", {"chat_id": actor_id,
+                    "text": f"Подключи зеркало за {price} ⭐ на 30 дней. Подписка будет автоматически продлеваться каждый месяц.",
+                    "reply_markup": {"inline_keyboard": [[{"text": f"Оформить подписку — {price} ⭐", "url": link}]]}})
+            await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            return
+        if data == "mirror:subscription_cancel" and TENANT_SCHEMA.get() is None:
+            sub = mirror_platform.get_subscription(actor_id)
+            if not sub or sub["expires_at"].timestamp() <= time.time():
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Активная подписка не найдена."})
+                return
+            result = await safe_tg("editUserStarSubscription", {
+                "user_id": actor_id,
+                "telegram_payment_charge_id": sub["telegram_charge_id"],
+                "is_canceled": True
+            })
+            if result:
+                with mirror_platform.db() as conn:
+                    conn.execute("SET search_path TO public")
+                    conn.execute("UPDATE mirror_subscriptions SET status='canceled',updated_at=NOW() WHERE owner_id=%s", (actor_id,))
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Автопродление отменено. Доступ сохранится до конца оплаченного периода."})
+            else:
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Не удалось отменить автопродление. Напиши /paysupport."})
             return
         if data == "mirror:connect" and TENANT_SCHEMA.get():
             await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
