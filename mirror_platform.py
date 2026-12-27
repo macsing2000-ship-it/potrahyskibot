@@ -163,14 +163,31 @@ async def register_bot(owner_id: int, token: str):
         c.execute("INSERT INTO mirror_bots(owner_id,bot_id,username,display_name,token_ciphertext,webhook_secret,schema_name) VALUES(%s,%s,%s,%s,%s,%s,%s)",
           (owner_id, info["id"], info.get("username") or "", info.get("first_name") or info.get("username") or "Mirror bot",
            encrypt_token(token), secret, schema))
-        c.execute("CREATE SCHEMA IF NOT EXISTS " + '"' + schema + '"')
-    create_tenant_tables(schema)
-    # Install webhook only after durable registry write.
-    await telegram(token, "setWebhook", {
-      "url":f"{PUBLIC_WEBHOOK_URL}/telegram/mirror/{info['id']}",
-      "secret_token":secret, "allowed_updates":["message","channel_post","callback_query","pre_checkout_query"]
-    })
+        c.execute("CREATE SCHEMA IF NOT EXISTS " + chr(34) + schema + chr(34))
+    try:
+        create_tenant_tables(schema)
+        # The registry row exists before Telegram can deliver webhook updates.
+        await telegram(token, "setWebhook", {
+          "url":f"{PUBLIC_WEBHOOK_URL}/telegram/mirror/{info['id']}",
+          "secret_token":secret, "allowed_updates":["message","channel_post","callback_query","pre_checkout_query"]
+        })
+    except Exception:
+        # Avoid logging exception details: HTTP errors may include the token-bearing API URL.
+        try:
+            await telegram(token, "deleteWebhook", {"drop_pending_updates": True})
+        except Exception:
+            log.warning("Mirror webhook cleanup failed for bot_id=%s", info["id"])
+        try:
+            with db() as cleanup:
+                cleanup.execute("SET search_path TO public")
+                cleanup.execute("DROP SCHEMA IF EXISTS " + chr(34) + schema + chr(34) + " CASCADE")
+                cleanup.execute("DELETE FROM mirror_bots WHERE bot_id=%s AND owner_id=%s", (info["id"], owner_id))
+        except Exception:
+            log.error("Mirror provisioning rollback failed for bot_id=%s", info["id"])
+            raise RuntimeError("Не удалось завершить подключение или очистить его. Обратись к администратору.") from None
+        raise RuntimeError("Не удалось подключить бота. Проверь токен и попробуй ещё раз.") from None
     return info, schema
+
 
 def find_bot(bot_id: int):
     # Registry always lives in public schema, even when called from a tenant webhook.
@@ -263,12 +280,12 @@ async def delete_mirror(owner_id: int):
     try:
         await telegram(token, "deleteWebhook", {"drop_pending_updates": True})
     except Exception:
-        log.exception("Could not remove webhook for mirror %s", row["bot_id"])
+        log.warning("Could not remove webhook for mirror bot_id=%s", row["bot_id"])
     for item in chats:
         try:
             await telegram(token, "leaveChat", {"chat_id": int(item["chat_id"])})
         except Exception:
-            log.exception("Could not remove mirror %s from chat %s", row["bot_id"], item["chat_id"])
+            log.warning("Could not remove mirror bot_id=%s from chat_id=%s", row["bot_id"], item["chat_id"])
 
     if not re.fullmatch(r"tenant_[a-f0-9]{16}", schema):
         raise RuntimeError("Invalid tenant schema name")
