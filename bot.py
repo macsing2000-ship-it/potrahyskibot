@@ -1919,11 +1919,24 @@ async def handle_update(update: dict):
             await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
             return
         if data == "mirror:subscription" and TENANT_SCHEMA.get() is None:
+            if not mirror_platform.encryption_ready():
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Подключение временно недоступно. Напиши /paysupport."})
+                return
+            if not mirror_platform.find_owner_bot(actor_id):
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Сначала подключи зеркало через /start."})
+                return
             sub = mirror_platform.get_subscription(actor_id)
             if sub and sub["expires_at"].timestamp() > time.time():
                 expiry_text = sub["expires_at"].strftime("%d.%m.%Y")
-                state_label = "автопродление отключено" if sub["status"] == "canceled" else "автопродление включено"
-                buttons = [[{"text": "Отменить автопродление", "callback_data": "mirror:subscription_cancel"}]] if sub["status"] != "canceled" else [[{"text": "Включить автопродление", "callback_data": "mirror:subscription_resume"}]]
+                if sub["status"] == "canceled":
+                    state_label = "автопродление отключено"
+                    buttons = [[{"text": "Включить автопродление", "callback_data": "mirror:subscription_resume"}]]
+                elif sub["status"] == "failed":
+                    state_label = "Telegram не смог списать оплату за продление"
+                    buttons = []
+                else:
+                    state_label = "автопродление включено"
+                    buttons = [[{"text": "Отменить автопродление", "callback_data": "mirror:subscription_cancel"}]]
                 await safe_tg("sendMessage", {"chat_id": actor_id,
                     "text": f"📅 Подписка действует до {expiry_text}.\nСтатус: {state_label}. Доступ сохранится до окончания оплаченного периода.",
                     "reply_markup": {"inline_keyboard": buttons}})
