@@ -77,6 +77,22 @@ def init_registry():
           key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""")
         c.execute("""
+        CREATE TABLE IF NOT EXISTS mirror_subscriptions (
+          owner_id BIGINT PRIMARY KEY,
+          invoice_payload TEXT NOT NULL UNIQUE,
+          telegram_charge_id TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'active',
+          expires_at TIMESTAMPTZ NOT NULL,
+          price_stars INTEGER NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )""")
+        c.execute("ALTER TABLE mirror_payments ADD COLUMN IF NOT EXISTS payment_type TEXT NOT NULL DEFAULT 'setup'")
+        c.execute("""
+        INSERT INTO mirror_config(key, value) VALUES ('subscription_price_stars', '100')
+        ON CONFLICT(key) DO NOTHING
+        """)
+        c.execute("""
         INSERT INTO mirror_config(key, value) VALUES ('price_stars', %s)
         ON CONFLICT(key) DO NOTHING
         """, (str(MIRROR_PRICE_STARS),))
@@ -150,6 +166,82 @@ async def create_invoice(main_token: str, owner_id: int):
       "payload":f"mirror_create:{owner_id}:{price}", "provider_token":"", "currency":"XTR",
       "prices":[{"label":"Создание зеркала","amount":price}]
     })
+
+SUBSCRIPTION_PERIOD_SECONDS = 30 * 24 * 60 * 60
+
+
+def get_subscription_price() -> int:
+    with db() as c:
+        c.execute("SET search_path TO public")
+        row = c.execute(
+            "SELECT value FROM mirror_config WHERE key='subscription_price_stars'"
+        ).fetchone()
+    return max(1, min(10000, int(row["value"]))) if row else 100
+
+
+def set_subscription_price(value: int) -> int:
+    value = int(value)
+    if value < 1 or value > 10000:
+        raise ValueError("Цена подписки должна быть от 1 до 10000 звёзд.")
+    with db() as c:
+        c.execute("SET search_path TO public")
+        c.execute(
+            """INSERT INTO mirror_config(key,value) VALUES('subscription_price_stars',%s)
+               ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()""",
+            (str(value),)
+        )
+    return value
+
+
+def validate_subscription_payment(payload: str, user_id: int, currency: str, total_amount: int) -> bool:
+    try:
+        prefix, owner_value, price_value = str(payload).split(":")
+        owner_id, expected_price = int(owner_value), int(price_value)
+        actual_user_id, actual_amount = int(user_id), int(total_amount)
+    except (TypeError, ValueError):
+        return False
+    return (
+        prefix == "mirror_subscribe"
+        and owner_id == actual_user_id
+        and 1 <= expected_price <= 10000
+        and currency == "XTR"
+        and actual_amount == expected_price
+    )
+
+
+async def create_subscription_invoice(main_token: str, owner_id: int):
+    price = get_subscription_price()
+    payload = f"mirror_subscribe:{int(owner_id)}:{price}"
+    return await telegram(main_token, "createInvoiceLink", {
+        "title": "Зеркало бота — 30 дней",
+        "description": "Доступ к личному зеркалу на 30 дней с автопродлением",
+        "payload": payload,
+        "provider_token": "",
+        "currency": "XTR",
+        "prices": [{"label": "Подписка на 30 дней", "amount": price}],
+        "subscription_period": SUBSCRIPTION_PERIOD_SECONDS
+    })
+
+
+def get_subscription(owner_id: int):
+    with db() as c:
+        c.execute("SET search_path TO public")
+        return c.execute(
+            "SELECT * FROM mirror_subscriptions WHERE owner_id=%s", (int(owner_id),)
+        ).fetchone()
+
+
+def subscription_has_access(owner_id: int) -> bool:
+    with db() as c:
+        c.execute("SET search_path TO public")
+        row = c.execute(
+            """SELECT 1 FROM mirror_subscriptions
+               WHERE owner_id=%s AND status IN ('active','canceled','failed')
+                 AND expires_at > NOW()""",
+            (int(owner_id),)
+        ).fetchone()
+    return bool(row)
+
 
 async def register_bot(owner_id: int, token: str):
     if not PUBLIC_WEBHOOK_URL:
