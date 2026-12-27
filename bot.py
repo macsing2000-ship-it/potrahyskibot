@@ -1694,6 +1694,25 @@ async def process_private_command(message: dict):
             return
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": f"✅ Возврат {charge_id} подтверждён Telegram."})
         return
+    if command == "/mirrorsubprice":
+        if TENANT_SCHEMA.get() is not None or admin_id not in ADMIN_IDS:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "⛔ Эта команда доступна только администратору основного бота."})
+            return
+        parts = text_value.split()
+        if len(parts) == 1:
+            await safe_tg("sendMessage", {"chat_id": chat_id,
+                "text": f"💫 Текущая ежемесячная цена: {mirror_platform.get_subscription_price()} ⭐ / 30 дней.\nИзменить: /mirrorsubprice 100"})
+            return
+        if len(parts) != 2 or not parts[1].isdigit():
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Используй: /mirrorsubprice 100"})
+            return
+        try:
+            price = mirror_platform.set_subscription_price(int(parts[1]))
+            await safe_tg("sendMessage", {"chat_id": chat_id,
+                "text": f"✅ Ежемесячная цена подписки изменена: {price} ⭐. Новая цена применяется к новым подпискам; действующие подписки сохраняют свою цену."})
+        except Exception as exc:
+            await safe_tg("sendMessage", {"chat_id": chat_id, "text": str(exc)})
+        return
     if command == "/mirrorprice":
         if TENANT_SCHEMA.get() is not None or admin_id not in ADMIN_IDS:
             await safe_tg("sendMessage", {"chat_id": chat_id, "text": "⛔ Эта команда доступна только владельцу основного бота."})
@@ -1885,7 +1904,7 @@ async def handle_update(update: dict):
             if sub and sub["expires_at"].timestamp() > time.time():
                 expiry_text = sub["expires_at"].strftime("%d.%m.%Y")
                 state_label = "автопродление отключено" if sub["status"] == "canceled" else "автопродление включено"
-                buttons = [[{"text": "Отменить автопродление", "callback_data": "mirror:subscription_cancel"}]] if sub["status"] != "canceled" else []
+                buttons = [[{"text": "Отменить автопродление", "callback_data": "mirror:subscription_cancel"}]] if sub["status"] != "canceled" else [[{"text": "Включить автопродление", "callback_data": "mirror:subscription_resume"}]]
                 await safe_tg("sendMessage", {"chat_id": actor_id,
                     "text": f"📅 Подписка действует до {expiry_text}.\nСтатус: {state_label}. Доступ сохранится до окончания оплаченного периода.",
                     "reply_markup": {"inline_keyboard": buttons}})
@@ -1896,6 +1915,24 @@ async def handle_update(update: dict):
                     "text": f"Подключи зеркало за {price} ⭐ на 30 дней. Подписка будет автоматически продлеваться каждый месяц.",
                     "reply_markup": {"inline_keyboard": [[{"text": f"Оформить подписку — {price} ⭐", "url": link}]]}})
             await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
+            return
+        if data == "mirror:subscription_resume" and TENANT_SCHEMA.get() is None:
+            sub = mirror_platform.get_subscription(actor_id)
+            if not sub or sub["expires_at"].timestamp() <= time.time():
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Подписка уже закончилась. Оформи новую через /start."})
+                return
+            result = await safe_tg("editUserStarSubscription", {
+                "user_id": actor_id,
+                "telegram_payment_charge_id": sub["telegram_charge_id"],
+                "is_canceled": False
+            })
+            if result:
+                with mirror_platform.db() as conn:
+                    conn.execute("SET search_path TO public")
+                    conn.execute("UPDATE mirror_subscriptions SET status='active',updated_at=NOW() WHERE owner_id=%s", (actor_id,))
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Автопродление снова включено."})
+            else:
+                await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Не удалось включить автопродление. Напиши /paysupport."})
             return
         if data == "mirror:subscription_cancel" and TENANT_SCHEMA.get() is None:
             sub = mirror_platform.get_subscription(actor_id)
@@ -2331,7 +2368,8 @@ async def startup():
     admin_commands = [
         {"command": "start", "description": "Открыть меню администратора"},
         {"command": "panel", "description": "Открыть панель управления"},
-        {"command": "mirrorprice", "description": "Изменить цену зеркала (админ)"},
+        {"command": "mirrorprice", "description": "Изменить разовую цену подключения (админ)"},
+        {"command": "mirrorsubprice", "description": "Изменить цену подписки (админ)"},
         {"command": "refundmirror", "description": "Вернуть оплату зеркала (админ)"},
         {"command": "emojipreview", "description": "Показать Premium Emoji из наборов"}
     ]
