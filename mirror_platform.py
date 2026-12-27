@@ -172,11 +172,17 @@ async def register_bot(owner_id: int, token: str):
           "secret_token":secret, "allowed_updates":["message","channel_post","callback_query","pre_checkout_query"]
         })
     except Exception:
-        # Avoid logging exception details: HTTP errors may include the token-bearing API URL.
+        # Never drop tenant data if Telegram may still have the webhook configured.
+        # HTTP errors may contain the token-bearing API URL, so log only the bot ID.
         try:
             await telegram(token, "deleteWebhook", {"drop_pending_updates": True})
-        except Exception:
-            log.warning("Mirror webhook cleanup failed for bot_id=%s", info["id"])
+        except Exception as cleanup_exc:
+            log.warning("Mirror provisioning webhook cleanup failed for bot_id=%s (%s)",
+                        info["id"], type(cleanup_exc).__name__)
+            raise RuntimeError(
+                "Подключение не завершилось, но Telegram не подтвердил отключение webhook. "
+                "Данные сохранены для безопасного восстановления; обратись к администратору."
+            ) from None
         try:
             with db() as cleanup:
                 cleanup.execute("SET search_path TO public")
