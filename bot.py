@@ -1757,9 +1757,12 @@ async def handle_update(update: dict):
     if "pre_checkout_query" in update:
         query = update["pre_checkout_query"]
         user_id = int((query.get("from") or {}).get("id", 0))
-        valid = query.get("invoice_payload", "") == f"mirror_create:{user_id}"
+        valid = mirror_platform.validate_mirror_payment(
+            query.get("invoice_payload", ""), user_id,
+            query.get("currency", ""), query.get("total_amount", 0)
+        )
         await safe_tg("answerPreCheckoutQuery", {"pre_checkout_query_id": query["id"], "ok": valid,
-            "error_message": "Платёж не совпадает с аккаунтом." if not valid else None})
+            "error_message": "Проверь аккаунт, валюту и сумму платежа." if not valid else None})
         return
     if "callback_query" in update:
         callback = update["callback_query"]
@@ -1821,20 +1824,48 @@ async def handle_update(update: dict):
     text_value = (message.get("text") or "").strip()
     if message.get("successful_payment") and TENANT_SCHEMA.get() is None:
         payment = message["successful_payment"]
-        if payment.get("invoice_payload") != f"mirror_create:{user_id}":
+        if not mirror_platform.validate_mirror_payment(
+            payment.get("invoice_payload", ""), user_id,
+            payment.get("currency", ""), payment.get("total_amount", 0)
+        ):
+            log.warning("Rejected mirror payment with invalid owner, currency or amount (user=%s)", user_id)
             return
         with mirror_platform.db() as conn:
             conn.execute("SET search_path TO public")
-            conn.execute("INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars) VALUES(%s,%s,%s,%s) ON CONFLICT(telegram_charge_id) DO NOTHING",
+            inserted = conn.execute(
+                """INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars)
+                   VALUES(%s,%s,%s,%s) ON CONFLICT(telegram_charge_id) DO NOTHING
+                   RETURNING id""",
                 (user_id, payment["telegram_payment_charge_id"], payment.get("provider_payment_charge_id"),
-                 int(payment.get("total_amount", mirror_platform.get_price()))))
-        mirror_platform.set_state(user_id, "await_bot_token")
+                 int(payment["total_amount"]))
+            ).fetchone()
+            if inserted:
+                conn.execute(
+                    """INSERT INTO mirror_onboarding(owner_id,state,payload)
+                       VALUES(%s,'await_bot_token','{}'::jsonb)
+                       ON CONFLICT(owner_id) DO UPDATE SET state=EXCLUDED.state,
+                       payload=EXCLUDED.payload,updated_at=NOW()""",
+                    (user_id,)
+                )
+        if not inserted:
+            await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                "text": "Этот платёж уже был обработан. Повторно запускать подключение не нужно."})
+            return
         await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-            "text": "⭐ Оплата получена! Теперь пришли токен своего бота из @BotFather одним сообщением. Я проверю токен и подключу зеркало."})
+            "text": "⭐ Оплата получена! Пришли токен своего бота из @BotFather одним сообщением. Я проверю его и подключу зеркало. Сообщение с токеном будет удалено; если оно останется в чате, удали его вручную и перевыпусти токен в BotFather."})
         return
     if message.get("chat", {}).get("type") == "private" and TENANT_SCHEMA.get() is None:
         state = mirror_platform.get_state(user_id)
         if state and state["state"] == "await_bot_token":
+            # Delete the incoming secret before making any network/API calls with it.
+            await safe_tg("deleteMessage", {
+                "chat_id": message["chat"]["id"],
+                "message_id": message["message_id"]
+            })
+            if not text_value:
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "Не вижу токен в сообщении. Пришли токен из @BotFather одним текстовым сообщением."})
+                return
             try:
                 info, schema = await mirror_platform.register_bot(user_id, text_value)
                 mirror_platform.clear_state(user_id)
@@ -1844,9 +1875,10 @@ async def handle_update(update: dict):
                     "text": f"✅ Бот @{info.get('username')} подключён! Открой его, нажми «Подключить свой чат», добавь в группу администратором и отправь там /connect.",
                     "reply_markup": {"inline_keyboard": [[{"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}]]}})
             except Exception as exc:
-                log.exception("Mirror bot registration failed")
+                # Never log or echo exception text: HTTP client errors may contain the bot token URL.
+                log.error("Mirror bot registration failed for owner %s (%s)", user_id, type(exc).__name__)
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": f"Не получилось подключить токен: {str(exc)[:250]}\nПроверь токен в @BotFather и пришли его ещё раз."})
+                    "text": "Не получилось подключить бота. Проверь токен в @BotFather и пришли его ещё раз. Если сообщение с токеном осталось в чате, удали его и перевыпусти токен в BotFather."})
             return
         if text_value.startswith("/start"):
             owned = mirror_platform.find_owner_bot(user_id)
