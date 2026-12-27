@@ -1659,7 +1659,7 @@ async def process_private_command(message: dict):
             conn.execute("SET search_path TO public")
             payment = conn.execute(
                 """UPDATE mirror_payments SET status='refunding'
-                   WHERE telegram_charge_id=%s AND status='paid'
+                   WHERE telegram_charge_id=%s AND status IN ('paid','refund_pending')
                    RETURNING owner_id""",
                 (charge_id,)
             ).fetchone()
@@ -1821,8 +1821,10 @@ async def handle_update(update: dict):
             query.get("invoice_payload", ""), user_id,
             query.get("currency", ""), query.get("total_amount", 0)
         )
+        if valid and (mirror_platform.find_owner_bot(user_id) or mirror_platform.get_state(user_id)):
+            valid = False
         await safe_tg("answerPreCheckoutQuery", {"pre_checkout_query_id": query["id"], "ok": valid,
-            "error_message": "Проверь аккаунт, валюту и сумму платежа." if not valid else None})
+            "error_message": "У тебя уже есть зеркало или ожидается подключение. Повторная оплата не требуется." if not valid else None})
         return
     if "callback_query" in update:
         callback = update["callback_query"]
@@ -1929,16 +1931,29 @@ async def handle_update(update: dict):
         ):
             log.warning("Rejected mirror payment with invalid owner, currency or amount (user=%s)", user_id)
             return
+        charge_id = payment["telegram_payment_charge_id"]
+        duplicate_payment = False
         with mirror_platform.db() as conn:
             conn.execute("SET search_path TO public")
-            inserted = conn.execute(
-                """INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars)
-                   VALUES(%s,%s,%s,%s) ON CONFLICT(telegram_charge_id) DO NOTHING
-                   RETURNING id""",
-                (user_id, payment["telegram_payment_charge_id"], payment.get("provider_payment_charge_id"),
-                 int(payment["total_amount"]))
+            # Serialize payments for one owner so two invoices cannot create two paid onboardings.
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 81472531))", (str(user_id),))
+            owned = conn.execute(
+                "SELECT id FROM mirror_bots WHERE owner_id=%s AND status='active' LIMIT 1",
+                (user_id,)
             ).fetchone()
-            if inserted:
+            state = conn.execute(
+                "SELECT state FROM mirror_onboarding WHERE owner_id=%s",
+                (user_id,)
+            ).fetchone()
+            duplicate_payment = bool(owned or (state and state["state"] == "await_bot_token"))
+            inserted = conn.execute(
+                """INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars,status)
+                   VALUES(%s,%s,%s,%s,%s) ON CONFLICT(telegram_charge_id) DO NOTHING
+                   RETURNING id""",
+                (user_id, charge_id, payment.get("provider_payment_charge_id"),
+                 int(payment["total_amount"]), "refund_pending" if duplicate_payment else "paid")
+            ).fetchone()
+            if inserted and not duplicate_payment:
                 conn.execute(
                     """INSERT INTO mirror_onboarding(owner_id,state,payload)
                        VALUES(%s,'await_bot_token','{}'::jsonb)
@@ -1948,14 +1963,28 @@ async def handle_update(update: dict):
                 )
         if not inserted:
             # A previous notification may have failed after the payment was committed.
-            # Re-send the token prompt only while onboarding is still waiting for a token.
             state = mirror_platform.get_state(user_id)
             if state and state["state"] == "await_bot_token" and not mirror_platform.find_owner_bot(user_id):
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": "⭐ Оплата уже учтена. Пришли токен своего бота из @BotFather одним сообщением. Сообщение с токеном будет удалено."})
             else:
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": "Этот платёж уже был обработан. Повторно запускать подключение не нужно."})
+                    "text": "Этот платёж уже был обработан."})
+            return
+        if duplicate_payment:
+            refunded = await safe_tg("refundStarPayment", {
+                "user_id": user_id, "telegram_payment_charge_id": charge_id
+            })
+            with mirror_platform.db() as conn:
+                conn.execute("SET search_path TO public")
+                conn.execute(
+                    "UPDATE mirror_payments SET status=%s WHERE telegram_charge_id=%s",
+                    ("refunded" if refunded else "refund_pending", charge_id)
+                )
+            await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                "text": "У тебя уже есть активное зеркало или ранее оплачено подключение. "
+                        + ("Повторный платёж автоматически возвращён." if refunded else
+                           "Не удалось автоматически подтвердить возврат. Напиши /paysupport; платёж сохранён для проверки.")})
             return
         await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
             "text": "⭐ Оплата получена! Пришли токен своего бота из @BotFather одним сообщением. Я проверю его и подключу зеркало. Сообщение с токеном будет удалено; если оно останется в чате, удали его вручную и перевыпусти токен в BotFather."})
