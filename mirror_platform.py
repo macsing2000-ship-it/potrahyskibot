@@ -125,15 +125,17 @@ def validate_mirror_payment(payload: str, user_id: int, currency: str, total_amo
     try:
         prefix, owner_value, price_value = str(payload).split(":")
         owner_id = int(owner_value)
-        price = int(price_value)
+        expected_price = int(price_value)
+        actual_user_id = int(user_id)
+        actual_amount = int(total_amount)
     except (TypeError, ValueError):
         return False
     return (
         prefix == "mirror_create"
-        and owner_id == int(user_id)
-        and price >= 1
+        and owner_id == actual_user_id
+        and expected_price >= 1
         and currency == "XTR"
-        and int(total_amount) == price
+        and actual_amount == expected_price
     )
 
 
