@@ -1864,14 +1864,19 @@ async def handle_update(update: dict):
             if not row:
                 await safe_tg("sendMessage", {"chat_id": actor_id, "text": "Активное зеркало не найдено."})
                 return
+            bot_id = int(row["bot_id"])
+            task = MIRROR_TIMER_TASKS.pop(bot_id, None)
+            if task and not task.done():
+                task.cancel()
             try:
                 await mirror_platform.delete_mirror(actor_id)
-                task = MIRROR_TIMER_TASKS.pop(int(row["bot_id"]), None)
-                if task and not task.done():
-                    task.cancel()
                 await safe_tg("sendMessage", {"chat_id": actor_id,
                     "text": f"🗑 Зеркало @{row['username']} полностью удалено. Все его данные удалены, бот отключён от подключённых групп. Создать новое можно через /start."})
             except Exception as exc:
+                # If deletion was aborted before registry removal, restore its timer.
+                remaining = mirror_platform.find_bot(bot_id)
+                if remaining:
+                    start_mirror_timer(remaining)
                 log.error("Mirror deletion failed for owner %s (%s)", actor_id, type(exc).__name__)
                 await safe_tg("sendMessage", {"chat_id": actor_id,
                     "text": "Не удалось полностью удалить зеркало. Данные не следует считать удалёнными; обратись к администратору для проверки."})
