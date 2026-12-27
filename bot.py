@@ -1844,11 +1844,11 @@ async def handle_update(update: dict):
                     "text": "Создание зеркал пока не включено: администратору нужно добавить MIRROR_TOKEN_ENCRYPTION_KEY в Render. Оплату пока не принимаю."})
                 await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"], "text": "Настройка сервера ещё не завершена."})
                 return
-            link = await mirror_platform.create_subscription_invoice(BOT_TOKEN, actor_id)
-            monthly_price = mirror_platform.get_subscription_price()
+            link = await mirror_platform.create_invoice(BOT_TOKEN, actor_id)
+            setup_price = mirror_platform.get_price()
             await safe_tg("sendMessage", {"chat_id": actor_id,
-                "text": f"Подписка на зеркало: {monthly_price} ⭐ за 30 дней. Автопродление каждый месяц; отменить можно в любой момент.",
-                "reply_markup": {"inline_keyboard": [[{"text": f"Подключить за {monthly_price} ⭐ / 30 дней", "url": link}]]}})
+                "text": f"Разовая оплата подключения зеркала: {setup_price} ⭐.",
+                "reply_markup": {"inline_keyboard": [[{"text": f"Оплатить {setup_price} ⭐", "url": link}]]}})
             await safe_tg("answerCallbackQuery", {"callback_query_id": callback["id"]})
             return
         if data == "mirror:subscription" and TENANT_SCHEMA.get() is None:
@@ -1989,6 +1989,16 @@ async def handle_update(update: dict):
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": "Платёж получен, но Telegram не передал данные подписки. Напиши /paysupport — мы проверим оплату вручную."})
                 return
+            existing_bot = mirror_platform.find_owner_bot(user_id)
+            if not existing_bot:
+                refunded = await safe_tg("refundStarPayment", {
+                    "user_id": user_id, "telegram_payment_charge_id": charge_id
+                })
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "Подписка оформляется только для уже подключённого зеркала. "
+                            + ("Оплата автоматически возвращена." if refunded else
+                               "Не удалось подтвердить возврат. Напиши /paysupport.")})
+                return
             duplicate = False
             is_first = bool(payment.get("is_first_recurring"))
             expiry = int(expires_unix)
@@ -2043,10 +2053,7 @@ async def handle_update(update: dict):
                 start_mirror_timer(existing_bot)
                 expiry_text = __import__("datetime").datetime.fromtimestamp(expiry).strftime("%d.%m.%Y")
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": f"✅ Подписка продлена до {expiry_text}. Зеркало @{existing_bot['username']} снова доступно."})
-            else:
-                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": "⭐ Подписка активирована! Теперь пришли токен своего бота из @BotFather одним сообщением. Я проверю его и подключу зеркало. Сообщение с токеном будет удалено."})
+                    "text": f"✅ Подписка активирована до {expiry_text}. Зеркало @{existing_bot['username']} теперь работает."})
             return
         if not mirror_platform.validate_mirror_payment(
             payment.get("invoice_payload", ""), user_id,
@@ -2132,10 +2139,11 @@ async def handle_update(update: dict):
                 info, schema = await mirror_platform.register_bot(user_id, text_value)
                 mirror_platform.clear_state(user_id)
                 mirror_row = mirror_platform.find_bot(int(info["id"]))
-                start_mirror_timer(mirror_row)
+                sub_link = await mirror_platform.create_subscription_invoice(BOT_TOKEN, user_id)
+                monthly_price = mirror_platform.get_subscription_price()
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": f"✅ Бот @{info.get('username')} подключён! Открой его, нажми «Подключить свой чат», добавь в группу администратором и отправь там /connect.",
-                    "reply_markup": {"inline_keyboard": [[{"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}]]}})
+                    "text": f"✅ Бот @{info.get('username')} подключён!\n\nОстался последний шаг — оформить подписку: {monthly_price} ⭐ за 30 дней. Автопродление можно отменить в любой момент. После оплаты откроется подключение группы.",
+                    "reply_markup": {"inline_keyboard": [[{"text": f"Оформить подписку — {monthly_price} ⭐ / 30 дней", "url": sub_link}]]}})
             except Exception as exc:
                 # Never log or echo exception text: HTTP client errors may contain the bot token URL.
                 log.error("Mirror bot registration failed for owner %s (%s)", user_id, type(exc).__name__)
@@ -2186,9 +2194,9 @@ async def handle_update(update: dict):
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": intro, "reply_markup": {"inline_keyboard": buttons}})
             else:
-                price = mirror_platform.get_subscription_price()
+                price = mirror_platform.get_price()
                 buttons = [
-                    [{"text": f"🟢 Подключить зеркало — {price} ⭐ / месяц",
+                    [{"text": f"🟢 Создать своего бота — {price} ⭐",
                       "callback_data": "mirror:buy", "style": "success", "icon_custom_emoji_id": "5388742170318499884"}],
                     [chat_button],
                     [stars_button],
@@ -2201,7 +2209,7 @@ async def handle_update(update: dict):
                     '📌 Хочешь создать собственное зеркало?\n\n'
                     '<blockquote expandable>У зеркала будет отдельное управление и свои настройки. '
                     'Подключи своего бота, добавь его администратором в свою группу — и можно пользоваться!</blockquote>\n\n'
-                    f'Стоимость подписки: {price} <tg-emoji emoji-id="5388742170318499884">⭐</tg-emoji> за 30 дней. Автопродление можно отменить в любой момент.'
+                    f'Разовая стоимость подключения: {price} <tg-emoji emoji-id="5388742170318499884">⭐</tg-emoji>. После подключения потребуется подписка на обслуживание.'
                 )
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": intro, "parse_mode": "HTML",
