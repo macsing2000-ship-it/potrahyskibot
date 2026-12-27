@@ -232,11 +232,20 @@ async def send_prize_photo(chat_id: int, image_path: Path, filename: str, fallba
         # Return the photo message: callers use its ID to pin the actual prize image.
         return photo_message
     except Exception as exc:
-        log.exception("Could not send prize image %s to chat %s", filename, chat_id)
-        await send_admins(
-            f"⚠️ Telegram не принял изображение приза {filename} для чата {chat_id}. "
-            f"Причина: {str(exc)[:500]}"
-        )
+        if TENANT_TOKEN.get():
+            # Never expose a tenant bot token through HTTP exception URLs or tracebacks.
+            log.error("Mirror prize image failed: bot=%s chat=%s (%s)",
+                      TENANT_SLUG.get(), chat_id, type(exc).__name__)
+            await send_admins(
+                f"⚠️ Не удалось отправить изображение приза в чат {chat_id}. "
+                "Проверь права бота и доступность Telegram."
+            )
+        else:
+            log.exception("Could not send prize image %s to chat %s", filename, chat_id)
+            await send_admins(
+                f"⚠️ Telegram не принял изображение приза {filename} для чата {chat_id}. "
+                f"Причина: {str(exc)[:500]}"
+            )
         fallback = {"chat_id": chat_id, "text": caption or fallback_emoji}
         if caption_entities:
             fallback["entities"] = caption_entities
@@ -2026,8 +2035,13 @@ async def handle_update(update: dict):
                 await mirror_platform.link_chat(message["chat"], user_id, int(TENANT_SLUG.get()))
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": "✅ Этот чат подключён к зеркалу! Управление доступно владельцу в личном чате с ботом."})
-            except Exception as exc:
+            except ValueError as exc:
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"], "text": str(exc)[:300]})
+            except Exception as exc:
+                log.warning("Mirror chat linking failed: bot=%s (%s)",
+                            TENANT_SLUG.get(), type(exc).__name__)
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "Не удалось проверить подключение группы через Telegram. Проверь права бота и попробуй ещё раз."})
             return
     if message.get("chat", {}).get("type") == "private":
         if TENANT_SCHEMA.get() and text_value.startswith("/start"):
