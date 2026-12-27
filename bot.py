@@ -2085,6 +2085,7 @@ async def handle_update(update: dict):
                                "Не удалось подтвердить возврат. Напиши /paysupport.")})
                 return
             duplicate = False
+            duplicate_subscription = False
             is_first = bool(payment.get("is_first_recurring"))
             expiry = int(expires_unix)
             _, owner_value, price_value = invoice_payload.split(":")
@@ -2092,13 +2093,21 @@ async def handle_update(update: dict):
             with mirror_platform.db() as conn:
                 conn.execute("SET search_path TO public")
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 81472531))", (str(user_id),))
+                current_sub = conn.execute(
+                    "SELECT expires_at FROM mirror_subscriptions WHERE owner_id=%s FOR UPDATE",
+                    (user_id,)
+                ).fetchone()
+                duplicate_subscription = bool(
+                    is_first and current_sub and current_sub["expires_at"].timestamp() > time.time()
+                )
                 inserted = conn.execute(
                     """INSERT INTO mirror_payments(owner_id,telegram_charge_id,provider_charge_id,stars,status,payment_type)
-                       VALUES(%s,%s,%s,%s,'paid','subscription')
+                       VALUES(%s,%s,%s,%s,%s,'subscription')
                        ON CONFLICT(telegram_charge_id) DO NOTHING RETURNING id""",
-                    (user_id, charge_id, payment.get("provider_payment_charge_id"), int(payment["total_amount"]))
+                    (user_id, charge_id, payment.get("provider_payment_charge_id"),
+                     int(payment["total_amount"]), "refund_pending" if duplicate_subscription else "paid")
                 ).fetchone()
-                if inserted:
+                if inserted and not duplicate_subscription:
                     conn.execute(
                         """INSERT INTO mirror_subscriptions(owner_id,invoice_payload,telegram_charge_id,status,expires_at,price_stars)
                            VALUES(%s,%s,%s,'active',to_timestamp(%s),%s)
@@ -2132,6 +2141,26 @@ async def handle_update(update: dict):
             if duplicate:
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": "Этот платёж за подписку уже был обработан."})
+                return
+            if duplicate_subscription:
+                canceled = await safe_tg("editUserStarSubscription", {
+                    "user_id": user_id,
+                    "telegram_payment_charge_id": charge_id,
+                    "is_canceled": True
+                })
+                refunded = await safe_tg("refundStarPayment", {
+                    "user_id": user_id, "telegram_payment_charge_id": charge_id
+                }) if canceled else False
+                with mirror_platform.db() as conn:
+                    conn.execute("SET search_path TO public")
+                    conn.execute(
+                        "UPDATE mirror_payments SET status=%s WHERE telegram_charge_id=%s",
+                        ("refunded" if refunded else "refund_pending", charge_id)
+                    )
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "Похоже, была оформлена вторая параллельная подписка. "
+                            + ("Лишняя подписка отменена, оплата возвращена." if refunded else
+                               "Не удалось автоматически отменить и вернуть лишнюю подписку. Напиши /paysupport.")})
                 return
             existing_bot = mirror_platform.find_owner_bot(user_id)
             if existing_bot:
