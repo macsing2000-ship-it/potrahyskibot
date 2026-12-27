@@ -1894,6 +1894,11 @@ async def handle_update(update: dict):
                     "text": "Не получилось подключить бота. Проверь токен в @BotFather и пришли его ещё раз. Если сообщение с токеном осталось в чате, удали его и перевыпусти токен в BotFather."})
             return
         if text_value.startswith("/start"):
+            state = mirror_platform.get_state(user_id)
+            if state and state["state"] == "await_bot_token" and not mirror_platform.find_owner_bot(user_id):
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "⭐ Оплата создания зеркала уже учтена. Пришли токен своего бота из @BotFather одним сообщением. Сообщение с токеном будет удалено автоматически."})
+                return
             owned = mirror_platform.find_owner_bot(user_id)
             chat_button = {"text": "💬 Наш чат", "url": f"https://t.me/{GROUP_CHAT_USERNAME}"}
             stars_button = {"text": AD_BUTTON_TEXT, "url": AD_BUTTON_URL, "style": "success", "icon_custom_emoji_id": "5388742170318499884"}
