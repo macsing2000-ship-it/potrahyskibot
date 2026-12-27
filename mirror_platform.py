@@ -85,8 +85,10 @@ def init_registry():
           expires_at TIMESTAMPTZ NOT NULL,
           price_stars INTEGER NOT NULL,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          notice_sent_at TIMESTAMPTZ
         )""")
+        c.execute("ALTER TABLE mirror_subscriptions ADD COLUMN IF NOT EXISTS notice_sent_at TIMESTAMPTZ")
         c.execute("ALTER TABLE mirror_payments ADD COLUMN IF NOT EXISTS payment_type TEXT NOT NULL DEFAULT 'setup'")
         c.execute("""
         INSERT INTO mirror_config(key, value) VALUES ('subscription_price_stars', '100')
@@ -238,6 +240,18 @@ def subscription_has_access(owner_id: int) -> bool:
             """SELECT 1 FROM mirror_subscriptions
                WHERE owner_id=%s AND status IN ('active','canceled','failed')
                  AND expires_at > NOW()""",
+            (int(owner_id),)
+        ).fetchone()
+    return bool(row)
+
+
+def claim_expired_subscription_notice(owner_id: int) -> bool:
+    with db() as c:
+        c.execute("SET search_path TO public")
+        row = c.execute(
+            """UPDATE mirror_subscriptions SET notice_sent_at=NOW(), updated_at=NOW()
+               WHERE owner_id=%s AND expires_at <= NOW() AND notice_sent_at IS NULL
+               RETURNING owner_id""",
             (int(owner_id),)
         ).fetchone()
     return bool(row)
