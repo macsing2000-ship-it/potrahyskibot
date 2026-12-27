@@ -75,6 +75,46 @@ class MirrorPaymentValidationTests(unittest.TestCase):
         with patch.object(mirror_platform, "ENCRYPTION_KEY", Fernet.generate_key().decode()):
             self.assertTrue(mirror_platform.encryption_ready())
 
+    def test_accepts_valid_monthly_subscription_invoice(self):
+        self.assertTrue(
+            mirror_platform.validate_subscription_payment(
+                "mirror_subscribe:12345:100", 12345, "XTR", 100
+            )
+        )
+
+    def test_rejects_subscription_for_another_user(self):
+        self.assertFalse(
+            mirror_platform.validate_subscription_payment(
+                "mirror_subscribe:12345:100", 99999, "XTR", 100
+            )
+        )
+
+    def test_rejects_subscription_wrong_currency_or_amount(self):
+        self.assertFalse(
+            mirror_platform.validate_subscription_payment(
+                "mirror_subscribe:12345:100", 12345, "USD", 100
+            )
+        )
+        self.assertFalse(
+            mirror_platform.validate_subscription_payment(
+                "mirror_subscribe:12345:100", 12345, "XTR", 99
+            )
+        )
+
+    def test_rejects_malformed_or_out_of_range_subscription_invoice(self):
+        for payload in (
+            "mirror_subscribe:12345",
+            "mirror_subscribe:12345:0",
+            "mirror_subscribe:12345:10001",
+            "mirror_subscribe:12345:100:extra",
+        ):
+            self.assertFalse(
+                mirror_platform.validate_subscription_payment(payload, 12345, "XTR", 100)
+            )
+
+    def test_subscription_period_is_thirty_days(self):
+        self.assertEqual(mirror_platform.SUBSCRIPTION_PERIOD_SECONDS, 2592000)
+
 
 if __name__ == "__main__":
     unittest.main()
