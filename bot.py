@@ -2138,7 +2138,8 @@ async def handle_update(update: dict):
                 start_mirror_timer(existing_bot)
                 expiry_text = __import__("datetime").datetime.fromtimestamp(expiry).strftime("%d.%m.%Y")
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": f"✅ Подписка активирована до {expiry_text}. Зеркало @{existing_bot['username']} теперь работает."})
+                    "text": f"✅ Подписка активирована до {expiry_text}. Зеркало @{existing_bot['username']} теперь работает. Открой бота и подключи свою группу.",
+                    "reply_markup": {"inline_keyboard": [[{"text": "Открыть своё зеркало", "url": f"https://t.me/{existing_bot['username']}?start=connect"}]]}})
             return
         if not mirror_platform.validate_mirror_payment(
             payment.get("invoice_payload", ""), user_id,
@@ -2228,7 +2229,10 @@ async def handle_update(update: dict):
                 monthly_price = mirror_platform.get_subscription_price()
                 await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
                     "text": f"✅ Бот @{info.get('username')} подключён!\n\nОстался последний шаг — оформить подписку: {monthly_price} ⭐ за 30 дней. Автопродление можно отменить в любой момент. После оплаты откроется подключение группы.",
-                    "reply_markup": {"inline_keyboard": [[{"text": f"Оформить подписку — {monthly_price} ⭐ / 30 дней", "url": sub_link}]]}})
+                    "reply_markup": {"inline_keyboard": [
+                        [{"text": f"Оформить подписку — {monthly_price} ⭐ / 30 дней", "url": sub_link}],
+                        [{"text": "Открыть своё зеркало", "url": f"https://t.me/{info.get('username')}?start=connect"}]
+                    ]}})
             except Exception as exc:
                 # Never log or echo exception text: HTTP client errors may contain the bot token URL.
                 log.error("Mirror bot registration failed for owner %s (%s)", user_id, type(exc).__name__)
@@ -2265,11 +2269,15 @@ async def handle_update(update: dict):
                     )
                     subscription_label = "⚙️ Управление подпиской"
                 else:
+                    if sub:
+                        reason = "срок подписки закончился"
+                    else:
+                        reason = "подписка ещё не оформлена"
                     intro = (
-                        f"🤖 Твоё зеркало @{owned['username']} сохранено, но срок подписки закончился.\n\n"
-                        "Оформи подписку, чтобы снова пользоваться зеркалом."
+                        f"🤖 Твоё зеркало @{owned['username']} сохранено, но {reason}.\n\n"
+                        "Оформи подписку, чтобы пользоваться зеркалом. Все данные сохранены."
                     )
-                    subscription_label = "🔄 Возобновить подписку"
+                    subscription_label = "🔄 Оформить / возобновить подписку"
                 buttons = [
                     [{"text": subscription_label, "callback_data": "mirror:subscription"}],
                     [{"text": "🗑 Отменить и удалить зеркало", "callback_data": "mirror:cancel"}],
