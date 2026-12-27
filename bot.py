@@ -2016,8 +2016,17 @@ async def handle_update(update: dict):
             except Exception as exc:
                 # Never log or echo exception text: HTTP client errors may contain the bot token URL.
                 log.error("Mirror bot registration failed for owner %s (%s)", user_id, type(exc).__name__)
-                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                    "text": "Не получилось подключить бота. Проверь токен в @BotFather и пришли его ещё раз. Если сообщение с токеном осталось в чате, удали его и перевыпусти токен в BotFather."})
+                try:
+                    preserved = mirror_platform.find_owner_bot(user_id)
+                except Exception:
+                    preserved = None
+                if preserved:
+                    reply = ("Подключение не завершилось, но запись зеркала сохранена для безопасного восстановления. "
+                             "Не отправляй токен повторно; напиши /paysupport, чтобы администратор проверил подключение.")
+                else:
+                    reply = ("Не получилось подключить бота. Проверь токен в @BotFather и пришли его ещё раз. "
+                             "Если сообщение с токеном осталось в чате, удали его и перевыпусти токен в BotFather.")
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"], "text": reply})
             return
         if text_value.startswith("/start"):
             state = mirror_platform.get_state(user_id)
