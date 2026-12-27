@@ -73,9 +73,9 @@ def init_registry():
           key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )""")
         c.execute("""
-        INSERT INTO mirror_config(key, value) VALUES ('price_stars', '50')
+        INSERT INTO mirror_config(key, value) VALUES ('price_stars', %s)
         ON CONFLICT(key) DO NOTHING
-        """)
+        """, (str(MIRROR_PRICE_STARS),))
 
 def set_state(owner_id: int, state: str, payload=None):
     with db() as c:
@@ -120,11 +120,28 @@ def set_price(value: int) -> int:
         ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()""", (str(value),))
     return value
 
+def validate_mirror_payment(payload: str, user_id: int, currency: str, total_amount: int) -> bool:
+    """Validate the owner and exact Stars amount encoded in a mirror invoice."""
+    try:
+        prefix, owner_value, price_value = str(payload).split(":")
+        owner_id = int(owner_value)
+        price = int(price_value)
+    except (TypeError, ValueError):
+        return False
+    return (
+        prefix == "mirror_create"
+        and owner_id == int(user_id)
+        and price >= 1
+        and currency == "XTR"
+        and int(total_amount) == price
+    )
+
+
 async def create_invoice(main_token: str, owner_id: int):
     price = get_price()
     return await telegram(main_token, "createInvoiceLink", {
       "title":"Создание личного бота", "description":"Подключение собственного зеркала бота",
-      "payload":f"mirror_create:{owner_id}", "provider_token":"", "currency":"XTR",
+      "payload":f"mirror_create:{owner_id}:{price}", "provider_token":"", "currency":"XTR",
       "prices":[{"label":"Создание зеркала","amount":price}]
     })
 
