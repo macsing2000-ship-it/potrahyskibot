@@ -887,6 +887,9 @@ async def star_battle_timer_loop():
     """Keep leader replies alive; edit at 10-second boundaries, not every second."""
     while True:
         try:
+            owner_id = TENANT_OWNER_ID.get()
+            if owner_id is not None and not mirror_platform.subscription_has_access(int(owner_id)):
+                return
             with db_connect() as conn:
                 rows = conn.execute('''
                     SELECT e.id, e.chat_id,
@@ -1815,6 +1818,32 @@ async def process_private_command(message: dict):
         await safe_tg("sendMessage", {"chat_id": chat_id, "text": reply})
 
 async def handle_update(update: dict):
+    if "subscription" in update:
+        subscription = update["subscription"]
+        user_id = int((subscription.get("user") or {}).get("id", 0))
+        payload = subscription.get("invoice_payload", "")
+        state = subscription.get("state", "")
+        try:
+            prefix, owner_value, _price = str(payload).split(":")
+            payload_owner = int(owner_value)
+        except (TypeError, ValueError):
+            payload_owner = 0
+            prefix = ""
+        if prefix == "mirror_subscribe" and payload_owner == user_id and state in ("active", "canceled", "failed"):
+            with mirror_platform.db() as conn:
+                conn.execute("SET search_path TO public")
+                conn.execute(
+                    """UPDATE mirror_subscriptions SET status=%s,updated_at=NOW()
+                       WHERE owner_id=%s AND invoice_payload=%s""",
+                    (state, user_id, payload)
+                )
+            labels = {
+                "active": "Автопродление подписки снова включено.",
+                "canceled": "Автопродление отменено. Доступ сохранится до конца оплаченного периода.",
+                "failed": "Telegram не смог списать оплату за продление. Доступ сохранится до даты окончания текущего периода."
+            }
+            await safe_tg("sendMessage", {"chat_id": user_id, "text": labels[state]})
+        return
     if "pre_checkout_query" in update:
         query = update["pre_checkout_query"]
         user_id = int((query.get("from") or {}).get("id", 0))
@@ -2266,7 +2295,7 @@ async def startup():
     await tg("setWebhook", {
         "url": f"{WEBHOOK_URL}/telegram/webhook",
         "secret_token": WEBHOOK_SECRET,
-        "allowed_updates": ["message", "channel_post", "callback_query", "pre_checkout_query"],
+        "allowed_updates": ["message", "channel_post", "callback_query", "pre_checkout_query", "subscription"],
         "drop_pending_updates": False
     })
     asyncio.create_task(star_battle_timer_loop())
@@ -2275,6 +2304,9 @@ async def startup():
         {"command": "panel", "description": "Панель управления"}
     ]
     for mirror_row in mirror_platform.list_active_bots():
+        # Expired or unpaid mirrors remain stored but their features and timers stay disabled.
+        if not mirror_platform.subscription_has_access(int(mirror_row["owner_id"])):
+            continue
         # Track timer tasks so mirror deletion can cancel them deterministically.
         start_mirror_timer(mirror_row)
         # Keep each mirror's Telegram command menu in sync with the shared app.
@@ -2358,6 +2390,11 @@ async def mirror_telegram_webhook(bot_id: str, request: Request):
     supplied = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
     if not hmac.compare_digest(supplied, row["webhook_secret"]):
         raise HTTPException(status_code=403, detail="Invalid webhook secret")
+    if not mirror_platform.subscription_has_access(int(row["owner_id"])):
+        if mirror_platform.claim_expired_subscription_notice(int(row["owner_id"])):
+            await safe_tg("sendMessage", {"chat_id": int(row["owner_id"]),
+                "text": "⏳ Срок подписки на зеркало закончился. Бот временно приостановлен, данные сохранены. Оформи подписку через /start, чтобы продолжить работу."})
+        return JSONResponse({"ok": True})
     tokens = mirror_platform.tenant_context(row)
     try:
         update = await request.json()
