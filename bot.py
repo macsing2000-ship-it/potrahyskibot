@@ -2088,11 +2088,17 @@ async def startup():
         finally:
             mirror_platform.reset_context(mirror_tokens)
 
+    # Payment support is available to every user; admin commands remain scoped below.
+    await safe_tg("setMyCommands", {"commands": [
+        {"command": "start", "description": "Открыть меню бота"},
+        {"command": "paysupport", "description": "Помощь с оплатой"}
+    ]})
     # Show the admin command menu in each configured administrator's private chat.
     admin_commands = [
         {"command": "start", "description": "Открыть меню администратора"},
         {"command": "panel", "description": "Открыть панель управления"},
         {"command": "mirrorprice", "description": "Изменить цену зеркала (админ)"},
+        {"command": "refundmirror", "description": "Вернуть оплату зеркала (админ)"},
         {"command": "emojipreview", "description": "Показать Premium Emoji из наборов"}
     ]
     for admin_id in ADMIN_IDS:
