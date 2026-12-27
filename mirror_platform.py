@@ -442,15 +442,33 @@ async def delete_mirror(owner_id: int):
 
     if not re.fullmatch(r"tenant_[a-f0-9]{16}", schema):
         raise RuntimeError("Invalid tenant schema name")
-    with db() as conn:
-        conn.execute("SET search_path TO public")
-        current = conn.execute(
-            "SELECT id,schema_name FROM mirror_bots WHERE id=%s AND owner_id=%s AND status='active' FOR UPDATE",
-            (row["id"], owner_id)
-        ).fetchone()
-        if not current or current["schema_name"] != schema:
-            raise ValueError("Зеркало уже отключено или изменилось.")
-        conn.execute('DROP SCHEMA "' + schema + '" CASCADE')
-        conn.execute("DELETE FROM mirror_bots WHERE id=%s", (row["id"],))
-        conn.execute("DELETE FROM mirror_onboarding WHERE owner_id=%s", (owner_id,))
+    try:
+        with db() as conn:
+            conn.execute("SET search_path TO public")
+            current = conn.execute(
+                "SELECT id,schema_name FROM mirror_bots WHERE id=%s AND owner_id=%s AND status='active' FOR UPDATE",
+                (row["id"], owner_id)
+            ).fetchone()
+            if not current or current["schema_name"] != schema:
+                raise ValueError("Зеркало уже отключено или изменилось.")
+            conn.execute('DROP SCHEMA "' + schema + '" CASCADE')
+            conn.execute("DELETE FROM mirror_bots WHERE id=%s", (row["id"],))
+            conn.execute("DELETE FROM mirror_onboarding WHERE owner_id=%s", (owner_id,))
+    except Exception as delete_exc:
+        # The webhook was disabled above; restore it if the database transaction rolls back.
+        try:
+            await telegram(token, "setWebhook", {
+                "url": f"{PUBLIC_WEBHOOK_URL}/telegram/mirror/{row['bot_id']}",
+                "secret_token": row["webhook_secret"],
+                "allowed_updates": ["message", "channel_post", "callback_query", "pre_checkout_query"]
+            })
+        except Exception as restore_exc:
+            log.error("Mirror webhook restore after DB delete failure failed for bot_id=%s (%s)",
+                      row["bot_id"], type(restore_exc).__name__)
+        log.error("Mirror database deletion failed for bot_id=%s (%s)",
+                  row["bot_id"], type(delete_exc).__name__)
+        raise RuntimeError(
+            "Не удалось завершить удаление в базе. Запись зеркала сохранена; "
+            "возможно, бота потребуется повторно добавить в группу."
+        ) from None
     return row
