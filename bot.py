@@ -153,8 +153,9 @@ async def tg(method: str, payload: dict[str, Any]):
 async def safe_tg(method: str, payload: dict[str, Any]):
     try:
         return await tg(method, payload)
-    except Exception:
-        log.exception("Telegram API call failed: %s", method)
+    except Exception as exc:
+        # Telegram HTTP errors can include the full bot API URL, which contains the token.
+        log.warning("Telegram API call failed: %s (%s)", method, type(exc).__name__)
         return None
 
 def is_admin(user_id: int) -> bool:
@@ -917,8 +918,8 @@ async def star_battle_timer_loop():
                 star_battle_wakeup.clear()
             except asyncio.TimeoutError:
                 pass
-        except Exception:
-            log.exception('STAR BATTLE timer loop failed')
+        except Exception as exc:
+            log.warning('STAR BATTLE timer loop failed (%s)', type(exc).__name__)
             await asyncio.sleep(2)
 
 
@@ -1804,11 +1805,11 @@ async def handle_update(update: dict):
             if not row:
                 await safe_tg("sendMessage", {"chat_id": actor_id, "text": "Активное зеркало не найдено."})
                 return
-            task = MIRROR_TIMER_TASKS.pop(int(row["bot_id"]), None)
-            if task and not task.done():
-                task.cancel()
             try:
                 await mirror_platform.delete_mirror(actor_id)
+                task = MIRROR_TIMER_TASKS.pop(int(row["bot_id"]), None)
+                if task and not task.done():
+                    task.cancel()
                 await safe_tg("sendMessage", {"chat_id": actor_id,
                     "text": f"🗑 Зеркало @{row['username']} полностью удалено. Все его данные удалены, бот отключён от подключённых групп. Создать новое можно через /start."})
             except Exception as exc:
@@ -1849,8 +1850,15 @@ async def handle_update(update: dict):
                     (user_id,)
                 )
         if not inserted:
-            await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
-                "text": "Этот платёж уже был обработан. Повторно запускать подключение не нужно."})
+            # A previous notification may have failed after the payment was committed.
+            # Re-send the token prompt only while onboarding is still waiting for a token.
+            state = mirror_platform.get_state(user_id)
+            if state and state["state"] == "await_bot_token" and not mirror_platform.find_owner_bot(user_id):
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "⭐ Оплата уже учтена. Пришли токен своего бота из @BotFather одним сообщением. Сообщение с токеном будет удалено."})
+            else:
+                await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
+                    "text": "Этот платёж уже был обработан. Повторно запускать подключение не нужно."})
             return
         await safe_tg("sendMessage", {"chat_id": message["chat"]["id"],
             "text": "⭐ Оплата получена! Пришли токен своего бота из @BotFather одним сообщением. Я проверю его и подключу зеркало. Сообщение с токеном будет удалено; если оно останется в чате, удали его вручную и перевыпусти токен в BotFather."})
@@ -1986,8 +1994,9 @@ async def startup():
                 "commands": mirror_admin_commands,
                 "scope": {"type": "chat", "chat_id": int(mirror_row["owner_id"])}
             })
-        except Exception:
-            log.exception("Could not sync command menu for mirror %s", mirror_row["bot_id"])
+        except Exception as exc:
+            log.warning("Could not sync command menu for mirror %s (%s)",
+                        mirror_row["bot_id"], type(exc).__name__)
         finally:
             mirror_platform.reset_context(mirror_tokens)
 
@@ -2070,7 +2079,10 @@ async def mirror_telegram_webhook(bot_id: str, request: Request):
             except Exception:
                 with db_connect() as conn:
                     conn.execute("DELETE FROM processed_updates WHERE update_id=%s", (update_id,))
-                log.exception("Mirror update processing failed: bot=%s update=%s", bot_id, update_id)
+                # Do not print tracebacks from tenant handlers: Telegram exceptions may
+                # contain the mirror bot token in their request URL.
+                log.error("Mirror update processing failed: bot=%s update=%s (%s)",
+                          bot_id, update_id, type(__import__("sys").exc_info()[1]).__name__)
                 raise HTTPException(status_code=500, detail="Mirror update processing failed")
         return JSONResponse({"ok": True})
     finally:
