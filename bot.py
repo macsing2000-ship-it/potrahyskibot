@@ -1708,6 +1708,11 @@ async def process_private_command(message: dict):
                 "UPDATE mirror_payments SET status=%s WHERE telegram_charge_id=%s AND status='refunding'",
                 ("refunded" if refunded else "refund_pending", charge_id)
             )
+            if refunded and payment["payment_type"] == "subscription":
+                conn.execute(
+                    "UPDATE mirror_subscriptions SET status='refunded',expires_at=NOW(),updated_at=NOW() WHERE owner_id=%s",
+                    (int(payment["owner_id"]),)
+                )
         if not refunded:
             await safe_tg("sendMessage", {"chat_id": chat_id, "text": "Telegram не подтвердил возврат. Платёж возвращён в статус ожидания; проверь charge ID и повтори позже."})
             return
