@@ -2393,6 +2393,8 @@ async def run_mirror_timer(row):
         mirror_platform.reset_context(tokens)
 
 def start_mirror_timer(row):
+    if not mirror_platform.subscription_has_access(int(row["owner_id"])):
+        return None
     bot_id = int(row["bot_id"])
     previous = MIRROR_TIMER_TASKS.get(bot_id)
     if previous and not previous.done():
