@@ -1817,14 +1817,21 @@ async def handle_update(update: dict):
     if "pre_checkout_query" in update:
         query = update["pre_checkout_query"]
         user_id = int((query.get("from") or {}).get("id", 0))
-        valid = mirror_platform.validate_mirror_payment(
-            query.get("invoice_payload", ""), user_id,
-            query.get("currency", ""), query.get("total_amount", 0)
+        payload = query.get("invoice_payload", "")
+        is_subscription = mirror_platform.validate_subscription_payment(
+            payload, user_id, query.get("currency", ""), query.get("total_amount", 0)
         )
-        if valid and (mirror_platform.find_owner_bot(user_id) or mirror_platform.get_state(user_id)):
+        is_legacy_setup = mirror_platform.validate_mirror_payment(
+            payload, user_id, query.get("currency", ""), query.get("total_amount", 0)
+        )
+        valid = bool((is_subscription or is_legacy_setup) and mirror_platform.encryption_ready())
+        if valid and is_subscription:
+            current = mirror_platform.get_subscription(user_id)
+            valid = not current or current["expires_at"].timestamp() <= __import__("time").time()
+        if valid and is_legacy_setup and (mirror_platform.find_owner_bot(user_id) or mirror_platform.get_state(user_id)):
             valid = False
         await safe_tg("answerPreCheckoutQuery", {"pre_checkout_query_id": query["id"], "ok": valid,
-            "error_message": "У тебя уже есть зеркало или ожидается подключение. Повторная оплата не требуется." if not valid else None})
+            "error_message": "Подписка уже активна либо подключение не завершено. Повторная оплата не требуется." if not valid else None})
         return
     if "callback_query" in update:
         callback = update["callback_query"]
