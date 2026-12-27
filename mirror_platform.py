@@ -155,6 +155,13 @@ async def register_bot(owner_id: int, token: str):
         raise ValueError("Этот токен не принадлежит боту")
     with db() as c:
         c.execute("SET search_path TO public")
+        c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 81472531))", (str(owner_id),))
+        owner_exists = c.execute(
+            "SELECT id FROM mirror_bots WHERE owner_id=%s AND status='active' LIMIT 1",
+            (owner_id,)
+        ).fetchone()
+        if owner_exists:
+            raise ValueError("У тебя уже подключено зеркало. Сначала удали его в меню /start.")
         exists = c.execute("SELECT id FROM mirror_bots WHERE bot_id=%s", (info["id"],)).fetchone()
         if exists: raise ValueError("Этот бот уже подключён")
         # Stable opaque schema, no owner data in schema name.
